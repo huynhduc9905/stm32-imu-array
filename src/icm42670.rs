@@ -1,9 +1,14 @@
 use crate::soft_spi::SoftSpiArray;
 
+#[allow(dead_code)]
 pub const REG_WHO_AM_I: u8 = 0x75;
+#[allow(dead_code)]
 pub const REG_PWR_MGMT0: u8 = 0x1F;
+#[allow(dead_code)]
 pub const REG_GYRO_CONFIG0: u8 = 0x20;
+#[allow(dead_code)]
 pub const REG_ACCEL_CONFIG0: u8 = 0x21;
+#[allow(dead_code)]
 pub const REG_ACCEL_DATA_X1: u8 = 0x0B;
 
 pub const EXPECTED_WHO_AM_I: u8 = 0x67;

@@ -222,6 +222,8 @@ dependencies = [
  "defmt 0.3.100",
  "document-features",
  "embassy-executor-macros",
+ "embassy-time-driver",
+ "embassy-time-queue-driver",
 ]
 
 [[package]]
