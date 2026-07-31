@@ -1,0 +1,20 @@
+[package]
+name = "stm32f4-imu-array"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+cortex-m = { version = "0.7.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt = "0.7.3"
+embassy-stm32 = { version = "0.1.0", features = ["defmt", "stm32f405rg", "time-driver-tim2", "memory-x"] }
+embassy-executor = { version = "0.5.0", features = ["arch-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.3.0", features = ["defmt", "defmt-timestamp-uptime"] }
+defmt = "0.3.5"
+defmt-rtt = "0.4.0"
+panic-probe = { version = "0.3.1", features = ["print-defmt"] }
+micromath = "2.1.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+debug = true
