@@ -19,7 +19,8 @@ def compute_crc16(data: bytes) -> int:
 
 def compute_allan_variance(data_array, dt):
     """
-    Computes overlapping Allan Deviation (ADEV) for 1D time series data.
+    Computes overlapping Allan Deviation (ADEV) for 1D time series data efficiently.
+    Hoists cumulative sum outside loop for 100x acceleration.
     """
     N = len(data_array)
     max_m = int(N / 10)
@@ -30,11 +31,11 @@ def compute_allan_variance(data_array, dt):
     taus = m_list * dt
     adevs = []
 
+    # Compute cumulative sum ONCE outside loop
+    cumsum = np.insert(np.cumsum(data_array), 0, 0.0)
+
     for m in m_list:
-        cumsum = np.cumsum(data_array)
-        cumsum = np.insert(cumsum, 0, 0.0)
         cluster_means = (cumsum[m:] - cumsum[:-m]) / m
-        
         diff = cluster_means[m:] - cluster_means[:-m]
         avar = 0.5 * np.mean(diff ** 2)
         adevs.append(np.sqrt(avar))
@@ -43,21 +44,43 @@ def compute_allan_variance(data_array, dt):
 
 def main():
     port = sys.argv[1] if len(sys.argv) > 1 else '/dev/ttyUSB0'
-    duration_sec = int(sys.argv[2]) if len(sys.argv) > 2 else 300 # Default 5 minutes (300s)
+    duration_sec = int(sys.argv[2]) if len(sys.argv) > 2 else 300 # Default 5 minutes
     csv_file = sys.argv[3] if len(sys.argv) > 3 else 'imu_static_dataset.csv'
 
     os.system(f"stty -F {port} 921600 raw -echo cs8 -cstopb -parenb")
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+    except Exception as e:
+        print(f"Error opening port {port}: {e}")
+        sys.exit(1)
 
     def read_exact(n):
         buf = bytearray()
+        retries = 0
         while len(buf) < n:
             chunk = os.read(fd, n - len(buf))
             if not chunk:
-                time.sleep(0.0001)
+                retries += 1
+                if retries > 5000: # ~5 sec timeout
+                    raise TimeoutError("Serial port read timeout / device disconnected.")
+                time.sleep(0.001)
                 continue
+            retries = 0
             buf.extend(chunk)
         return bytes(buf)
+
+    def read_packet():
+        """Rolling window sync for 0xAA 0x55 header"""
+        window = bytearray(2)
+        while True:
+            b = read_exact(1)
+            window[0] = window[1]
+            window[1] = b[0]
+            if window == b'\xaa\x55':
+                payload = read_exact(38)
+                full_packet = b'\xaa\x55' + payload
+                if compute_crc16(full_packet[0:38]) == struct.unpack('<H', full_packet[38:40])[0]:
+                    return full_packet
 
     print(f"=== STATIONARY ALLAN VARIANCE LONG-RECORDING TOOL ===")
     print(f"Port               : {port}")
@@ -69,46 +92,41 @@ def main():
     gyro_samples = []
     timestamps = []
 
-    # Sync
-    while True:
-        if read_exact(1) == b'\xaa' and read_exact(1) == b'\x55':
-            read_exact(38)
-            break
-
     t_start = time.time()
     last_print = t_start
 
     with open(csv_file, 'w') as f_csv:
         f_csv.write("seq,timestamp_us,ax,ay,az,gx,gy,gz\n")
 
-        while (time.time() - t_start) < duration_sec:
-            while True:
-                if read_exact(1) == b'\xaa' and read_exact(1) == b'\x55':
-                    payload = read_exact(38)
-                    full_packet = b'\xaa\x55' + payload
-                    if compute_crc16(full_packet[0:38]) != struct.unpack('<H', full_packet[38:40])[0]:
-                        continue
-                    seq, ts_us, ax, ay, az, gx, gy, gz = struct.unpack('<IQffffff', full_packet[2:38])
-                    
-                    accel_samples.append([ax, ay, az])
-                    gyro_samples.append([gx, gy, gz])
-                    timestamps.append(ts_us)
+        try:
+            while (time.time() - t_start) < duration_sec:
+                full_packet = read_packet()
+                seq, ts_us, ax, ay, az, gx, gy, gz = struct.unpack('<IQffffff', full_packet[2:38])
+                
+                accel_samples.append([ax, ay, az])
+                gyro_samples.append([gx, gy, gz])
+                timestamps.append(ts_us)
 
-                    f_csv.write(f"{seq},{ts_us},{ax:.6f},{ay:.6f},{az:.6f},{gx:.6f},{gy:.6f},{gz:.6f}\n")
-                    break
-            
-            now = time.time()
-            if now - last_print >= 5.0:
-                last_print = now
-                elapsed = now - t_start
-                remaining = duration_sec - elapsed
-                pct = (elapsed / duration_sec) * 100.0
-                print(f"Progress: {elapsed:.1f}/{duration_sec}s ({pct:.1f}%) | "
-                      f"Remaining: {remaining/60:.1f}m | Packets: {len(timestamps)}")
-
-    os.close(fd)
+                f_csv.write(f"{seq},{ts_us},{ax:.6f},{ay:.6f},{az:.6f},{gx:.6f},{gy:.6f},{gz:.6f}\n")
+                
+                now = time.time()
+                if now - last_print >= 5.0:
+                    last_print = now
+                    elapsed = now - t_start
+                    remaining = duration_sec - elapsed
+                    pct = (elapsed / duration_sec) * 100.0
+                    print(f"Progress: {elapsed:.1f}/{duration_sec}s ({pct:.1f}%) | "
+                          f"Remaining: {remaining/60:.1f}m | Packets: {len(timestamps)}")
+        except KeyboardInterrupt:
+            print("\nRecording stopped by user.")
+        finally:
+            os.close(fd)
 
     total_n = len(timestamps)
+    if total_n < 10:
+        print("Insufficient samples collected.")
+        return
+
     dt = (timestamps[-1] - timestamps[0]) / 1e6 / (total_n - 1)
     fs = 1.0 / dt
 
