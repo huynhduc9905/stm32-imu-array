@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 
+mod fusion;
 mod icm42670;
 mod soft_spi;
 
