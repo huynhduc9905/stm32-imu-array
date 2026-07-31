@@ -1,0 +1,76 @@
+################################################################################
+# STM32CubeMX + Keil uVision (MDK-ARM) .gitignore
+################################################################################
+
+# --- OS / Editor ---
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.tmp
+*.bak
+
+.vscode/
+.idea/
+
+# --- Keil / uVision generated ---
+# Output folders
+Objects/
+Listings/
+RTE/
+DebugConfig/
+
+# uVision user/session files (per-user)
+*.uvguix.*
+*.uvoptx
+*.uvopt
+*.uvgui.*
+*.uvmpw
+*.uvmps
+*.uvmps.*
+*.uvprojx.*.bak
+*.uvproj.*.bak
+
+# Build outputs / artifacts
+*.o
+*.obj
+*.lst
+*.map
+*.axf
+*.elf
+*.out
+*.d
+*.dep
+*.crf
+*.i
+*.sbr
+*.bsc
+*.pch
+*.pdb
+*.idb
+*.lib
+*.a
+*.lnp
+
+# Flash / images
+*.hex
+*.bin
+
+# --- ARM/MDK toolchain misc ---
+*.scvd
+*.htm
+*.lnk
+*.dbgconf
+
+# --- CubeMX / HAL generated noise ---
+*.mxproject
+*.mxp
+.cproject
+.project
+.settings/
+
+# --- Logs ---
+*.log
+
+################################################################################
+# NOTE:
