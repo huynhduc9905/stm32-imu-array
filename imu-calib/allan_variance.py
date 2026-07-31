@@ -26,18 +26,15 @@ def compute_allan_variance(data_array, dt):
     if max_m < 2:
         return np.array([]), np.array([])
 
-    # Logarithmically spaced cluster sizes m
     m_list = np.unique(np.logspace(0, np.log10(max_m), 100).astype(int))
     taus = m_list * dt
     adevs = []
 
     for m in m_list:
-        # Compute cluster averages
         cumsum = np.cumsum(data_array)
         cumsum = np.insert(cumsum, 0, 0.0)
         cluster_means = (cumsum[m:] - cumsum[:-m]) / m
         
-        # Overlapping Allan Variance formula
         diff = cluster_means[m:] - cluster_means[:-m]
         avar = 0.5 * np.mean(diff ** 2)
         adevs.append(np.sqrt(avar))
@@ -46,7 +43,8 @@ def compute_allan_variance(data_array, dt):
 
 def main():
     port = sys.argv[1] if len(sys.argv) > 1 else '/dev/ttyUSB0'
-    duration_sec = int(sys.argv[2]) if len(sys.argv) > 2 else 60 # Default 60s for quick test
+    duration_sec = int(sys.argv[2]) if len(sys.argv) > 2 else 300 # Default 5 minutes (300s)
+    csv_file = sys.argv[3] if len(sys.argv) > 3 else 'imu_static_dataset.csv'
 
     os.system(f"stty -F {port} 921600 raw -echo cs8 -cstopb -parenb")
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
@@ -61,8 +59,10 @@ def main():
             buf.extend(chunk)
         return bytes(buf)
 
-    print(f"=== STATIONARY ALLAN VARIANCE CALIBRATION ===")
-    print(f"Port: {port} | Recording Duration: {duration_sec} seconds...")
+    print(f"=== STATIONARY ALLAN VARIANCE LONG-RECORDING TOOL ===")
+    print(f"Port               : {port}")
+    print(f"Recording Duration : {duration_sec} seconds ({duration_sec / 60:.1f} minutes)")
+    print(f"Output Dataset File: {csv_file}")
     print(f"Keep the board COMPLETELY STILL on a vibration-free surface!\n")
 
     accel_samples = []
@@ -78,24 +78,33 @@ def main():
     t_start = time.time()
     last_print = t_start
 
-    while (time.time() - t_start) < duration_sec:
-        while True:
-            if read_exact(1) == b'\xaa' and read_exact(1) == b'\x55':
-                payload = read_exact(38)
-                full_packet = b'\xaa\x55' + payload
-                if compute_crc16(full_packet[0:38]) != struct.unpack('<H', full_packet[38:40])[0]:
-                    continue
-                seq, ts_us, ax, ay, az, gx, gy, gz = struct.unpack('<IQffffff', full_packet[2:38])
-                accel_samples.append([ax, ay, az])
-                gyro_samples.append([gx, gy, gz])
-                timestamps.append(ts_us)
-                break
-        
-        now = time.time()
-        if now - last_print >= 5.0:
-            last_print = now
-            elapsed = now - t_start
-            print(f"Progress: {elapsed:.1f} / {duration_sec} s | Packets: {len(timestamps)}")
+    with open(csv_file, 'w') as f_csv:
+        f_csv.write("seq,timestamp_us,ax,ay,az,gx,gy,gz\n")
+
+        while (time.time() - t_start) < duration_sec:
+            while True:
+                if read_exact(1) == b'\xaa' and read_exact(1) == b'\x55':
+                    payload = read_exact(38)
+                    full_packet = b'\xaa\x55' + payload
+                    if compute_crc16(full_packet[0:38]) != struct.unpack('<H', full_packet[38:40])[0]:
+                        continue
+                    seq, ts_us, ax, ay, az, gx, gy, gz = struct.unpack('<IQffffff', full_packet[2:38])
+                    
+                    accel_samples.append([ax, ay, az])
+                    gyro_samples.append([gx, gy, gz])
+                    timestamps.append(ts_us)
+
+                    f_csv.write(f"{seq},{ts_us},{ax:.6f},{ay:.6f},{az:.6f},{gx:.6f},{gy:.6f},{gz:.6f}\n")
+                    break
+            
+            now = time.time()
+            if now - last_print >= 5.0:
+                last_print = now
+                elapsed = now - t_start
+                remaining = duration_sec - elapsed
+                pct = (elapsed / duration_sec) * 100.0
+                print(f"Progress: {elapsed:.1f}/{duration_sec}s ({pct:.1f}%) | "
+                      f"Remaining: {remaining/60:.1f}m | Packets: {len(timestamps)}")
 
     os.close(fd)
 
@@ -104,19 +113,18 @@ def main():
     fs = 1.0 / dt
 
     print(f"\nRecording Complete! Captured {total_n} samples at {fs:.2f} Hz.")
+    print(f"Dataset saved to: {csv_file}")
     print("Computing Allan Deviation curve for Accel and Gyro axes...")
 
     accel_arr = np.array(accel_samples)
     gyro_arr = np.array(gyro_samples)
 
-    # Compute ADEV for Accel Norm and Gyro Norm
     accel_norm = np.linalg.norm(accel_arr - np.mean(accel_arr, axis=0), axis=1)
     gyro_norm = np.linalg.norm(gyro_arr - np.mean(gyro_arr, axis=0), axis=1)
 
     tau_a, adev_a = compute_allan_variance(accel_norm, dt)
     tau_g, adev_g = compute_allan_variance(gyro_norm, dt)
 
-    # Extract Noise Parameters at tau = 1.0s (Slope -0.5)
     idx_1s_a = np.argmin(np.abs(tau_a - 1.0)) if len(tau_a) > 0 else 0
     idx_1s_g = np.argmin(np.abs(tau_g - 1.0)) if len(tau_g) > 0 else 0
 
