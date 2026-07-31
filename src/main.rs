@@ -3,6 +3,7 @@
 
 mod fusion;
 mod icm42670;
+mod protocol;
 mod soft_spi;
 
 use defmt::*;
