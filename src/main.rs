@@ -1,6 +1,9 @@
 #![no_std]
 #![no_main]
 
+mod icm42670;
+mod soft_spi;
+
 use defmt::*;
 use defmt_rtt as _;
 use panic_probe as _;
