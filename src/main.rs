@@ -59,7 +59,7 @@ async fn main(_spawner: Spawner) {
     let mut usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, config).unwrap();
 
     let fusion_engine = ArrayFusionEngine::new();
-    let mut ticker = Ticker::every(Duration::from_hz(800));
+    let mut ticker = Ticker::every(Duration::from_hz(700));
     let mut seq = 0u32;
     let mut samples = [RawImuSample::default(); 9];
     let mut tx_buf = [0u8; 40];
