@@ -1,10 +1,10 @@
 #![no_std]
 #![no_main]
 
-mod fusion;
-mod icm42670;
-mod protocol;
 mod soft_spi;
+mod icm42670;
+mod fusion;
+mod protocol;
 
 use defmt::*;
 use defmt_rtt as _;
@@ -12,18 +12,39 @@ use panic_probe as _;
 
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Flex, Level, Output, Speed};
-use embassy_stm32::usart::{Config, UartTx};
+use embassy_stm32::rcc::*;
+use embassy_stm32::time::Hertz;
+use embassy_stm32::usart::{Config as UartConfig, UartTx};
+use embassy_stm32::Config;
 use embassy_time::{Duration, Ticker};
 
-use crate::fusion::ArrayFusionEngine;
-use crate::icm42670::{init_imu, read_imu_raw, RawImuSample};
-use crate::protocol::serialize_packet;
 use crate::soft_spi::SoftSpiArray;
+use crate::icm42670::{init_imu, read_imu_raw, RawImuSample};
+use crate::fusion::ArrayFusionEngine;
+use crate::protocol::serialize_packet;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    let p = embassy_stm32::init(Default::default());
-    info!("Initializing STM32F405 9-IMU Array Firmware...");
+    let mut config = Config::default();
+    config.rcc.hse = Some(Hse {
+        freq: Hertz(8_000_000),
+        mode: HseMode::Oscillator,
+    });
+    config.rcc.pll_src = PllSource::HSE;
+    config.rcc.pll = Some(Pll {
+        prediv: PllPreDiv::DIV4,
+        mul: PllMul::MUL168,
+        divp: Some(PllPDiv::DIV2),
+        divq: Some(PllQDiv::DIV7),
+        divr: None,
+    });
+    config.rcc.sys = Sysclk::PLL1_P;
+    config.rcc.ahb_pre = AHBPrescaler::DIV1;
+    config.rcc.apb1_pre = APBPrescaler::DIV4;
+    config.rcc.apb2_pre = APBPrescaler::DIV2;
+
+    let p = embassy_stm32::init(config);
+    info!("Initializing STM32F405 9-IMU Array Firmware at 168 MHz SYSCLK...");
 
     // Power enable IMU Array
     let _en_imu = Output::new(p.PC4, Level::High, Speed::High);
@@ -54,17 +75,17 @@ async fn main(_spawner: Spawner) {
     }
 
     // Configure USART1 TX DMA at 921,600 baud
-    let mut config = Config::default();
-    config.baudrate = 921_600;
-    let mut usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, config).unwrap();
+    let mut uart_config = UartConfig::default();
+    uart_config.baudrate = 921_600;
+    let mut usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, uart_config).unwrap();
 
     let fusion_engine = ArrayFusionEngine::new();
-    let mut ticker = Ticker::every(Duration::from_hz(700));
+    let mut ticker = Ticker::every(Duration::from_hz(800));
     let mut seq = 0u32;
     let mut samples = [RawImuSample::default(); 9];
     let mut tx_buf = [0u8; 40];
 
-    info!("Starting 800Hz Telemetry Stream...");
+    info!("Starting 800Hz Telemetry Stream at 168 MHz CPU...");
 
     loop {
         ticker.next().await;
@@ -81,4 +102,3 @@ async fn main(_spawner: Spawner) {
         seq = seq.wrapping_add(1);
     }
 }
-

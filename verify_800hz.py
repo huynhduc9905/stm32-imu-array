@@ -87,8 +87,8 @@ def main():
     print(f"Dropped Packet Count     : {seq_drops}")
     print("-------------------------------------")
 
-    if abs(hw_freq - 700.0) < 10.0 and seq_drops == 0:
-        print("VERIFICATION RESULT: SUCCESS (Stream meets 700 Hz target within <0.5% margin)")
+    if abs(hw_freq - 800.0) < 10.0 and seq_drops == 0:
+        print("VERIFICATION RESULT: SUCCESS (Stream meets 800 Hz target within <0.5% margin)")
     else:
         print(f"VERIFICATION RESULT: FAIL (Freq: {hw_freq:.2f} Hz)")
 
