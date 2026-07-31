@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+import os
+import struct
+import time
+import math
+import sys
+import numpy as np
+
+def compute_crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= (byte << 8)
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+def compute_allan_variance(data_array, dt):
+    """
+    Computes overlapping Allan Deviation (ADEV) for 1D time series data.
+    """
+    N = len(data_array)
+    max_m = int(N / 10)
+    if max_m < 2:
+        return np.array([]), np.array([])
+
+    # Logarithmically spaced cluster sizes m
+    m_list = np.unique(np.logspace(0, np.log10(max_m), 100).astype(int))
+    taus = m_list * dt
+    adevs = []
+
+    for m in m_list:
+        # Compute cluster averages
+        cumsum = np.cumsum(data_array)
+        cumsum = np.insert(cumsum, 0, 0.0)
+        cluster_means = (cumsum[m:] - cumsum[:-m]) / m
+        
+        # Overlapping Allan Variance formula
+        diff = cluster_means[m:] - cluster_means[:-m]
+        avar = 0.5 * np.mean(diff ** 2)
+        adevs.append(np.sqrt(avar))
+
+    return taus, np.array(adevs)
+
+def main():
+    port = sys.argv[1] if len(sys.argv) > 1 else '/dev/ttyUSB0'
+    duration_sec = int(sys.argv[2]) if len(sys.argv) > 2 else 60 # Default 60s for quick test
+
+    os.system(f"stty -F {port} 921600 raw -echo cs8 -cstopb -parenb")
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+
+    def read_exact(n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = os.read(fd, n - len(buf))
+            if not chunk:
+                time.sleep(0.0001)
+                continue
+            buf.extend(chunk)
+        return bytes(buf)
+
+    print(f"=== STATIONARY ALLAN VARIANCE CALIBRATION ===")
+    print(f"Port: {port} | Recording Duration: {duration_sec} seconds...")
+    print(f"Keep the board COMPLETELY STILL on a vibration-free surface!\n")
+
+    accel_samples = []
+    gyro_samples = []
+    timestamps = []
+
+    # Sync
+    while True:
+        if read_exact(1) == b'\xaa' and read_exact(1) == b'\x55':
+            read_exact(38)
+            break
+
+    t_start = time.time()
+    last_print = t_start
+
+    while (time.time() - t_start) < duration_sec:
+        while True:
+            if read_exact(1) == b'\xaa' and read_exact(1) == b'\x55':
+                payload = read_exact(38)
+                full_packet = b'\xaa\x55' + payload
+                if compute_crc16(full_packet[0:38]) != struct.unpack('<H', full_packet[38:40])[0]:
+                    continue
+                seq, ts_us, ax, ay, az, gx, gy, gz = struct.unpack('<IQffffff', full_packet[2:38])
+                accel_samples.append([ax, ay, az])
+                gyro_samples.append([gx, gy, gz])
+                timestamps.append(ts_us)
+                break
+        
+        now = time.time()
+        if now - last_print >= 5.0:
+            last_print = now
+            elapsed = now - t_start
+            print(f"Progress: {elapsed:.1f} / {duration_sec} s | Packets: {len(timestamps)}")
+
+    os.close(fd)
+
+    total_n = len(timestamps)
+    dt = (timestamps[-1] - timestamps[0]) / 1e6 / (total_n - 1)
+    fs = 1.0 / dt
+
+    print(f"\nRecording Complete! Captured {total_n} samples at {fs:.2f} Hz.")
+    print("Computing Allan Deviation curve for Accel and Gyro axes...")
+
+    accel_arr = np.array(accel_samples)
+    gyro_arr = np.array(gyro_samples)
+
+    # Compute ADEV for Accel Norm and Gyro Norm
+    accel_norm = np.linalg.norm(accel_arr - np.mean(accel_arr, axis=0), axis=1)
+    gyro_norm = np.linalg.norm(gyro_arr - np.mean(gyro_arr, axis=0), axis=1)
+
+    tau_a, adev_a = compute_allan_variance(accel_norm, dt)
+    tau_g, adev_g = compute_allan_variance(gyro_norm, dt)
+
+    # Extract Noise Parameters at tau = 1.0s (Slope -0.5)
+    idx_1s_a = np.argmin(np.abs(tau_a - 1.0)) if len(tau_a) > 0 else 0
+    idx_1s_g = np.argmin(np.abs(tau_g - 1.0)) if len(tau_g) > 0 else 0
+
+    accel_nd = adev_a[idx_1s_a] if len(adev_a) > 0 else 0.0
+    gyro_nd = adev_g[idx_1s_g] if len(adev_g) > 0 else 0.0
+
+    print("\n--- ALLAN VARIANCE ANALYSIS RESULTS ---")
+    print(f"Sampling Frequency (fs)     : {fs:.2f} Hz")
+    print(f"Accel Noise Density (N_a)   : {accel_nd:.6e} m/s²/√Hz")
+    print(f"Gyro Noise Density (N_g)    : {gyro_nd:.6e} rad/s/√Hz")
+    print("---------------------------------------")
+    print("\nORB-SLAM3 Settings YAML Output:")
+    print(f"IMU.NoiseGyro: {gyro_nd:.6e}")
+    print(f"IMU.NoiseAcc:  {accel_nd:.6e}")
+    print(f"IMU.GyroWalk:  {gyro_nd * 0.1:.6e}")
+    print(f"IMU.AccWalk:   {accel_nd * 0.1:.6e}")
+
+if __name__ == '__main__':
+    main()
