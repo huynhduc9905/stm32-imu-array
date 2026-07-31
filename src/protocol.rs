@@ -2,6 +2,7 @@ use crate::fusion::FusedImuData;
 
 pub const SYNC_BYTES: [u8; 2] = [0xAA, 0x55];
 
+#[inline(always)]
 pub fn serialize_packet(
     seq: u32,
     timestamp_us: u64,
@@ -24,6 +25,7 @@ pub fn serialize_packet(
     buf[38..40].copy_from_slice(&crc.to_le_bytes());
 }
 
+#[inline(always)]
 fn compute_crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFFu16;
     for &byte in data {
