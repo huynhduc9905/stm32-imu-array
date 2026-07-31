@@ -46,8 +46,9 @@ async fn main(_spawner: Spawner) {
     let p = embassy_stm32::init(config);
     info!("Initializing STM32F405 9-IMU Array Firmware at 168 MHz SYSCLK...");
 
-    // Power enable IMU Array
+    // Power enable IMU Array and wait for internal regulators to stabilize
     let _en_imu = Output::new(p.PC4, Level::High, Speed::High);
+    embassy_time::Timer::after(Duration::from_millis(50)).await;
 
     // Setup SPI Pins
     let sclk = Output::new(p.PA6, Level::Low, Speed::VeryHigh);
@@ -68,10 +69,19 @@ async fn main(_spawner: Spawner) {
 
     let mut spi = SoftSpiArray::new(sclk.degrade(), mosi.degrade(), miso.degrade(), cs);
 
-    // Init all IMUs
+    // Init all IMUs with strict health check
+    let mut healthy_count = 0u8;
     for i in 0..9 {
         let ok = init_imu(&mut spi, i);
         info!("IMU #{}: init = {}", i, ok);
+        if ok {
+            healthy_count += 1;
+        }
+    }
+
+    if healthy_count != 9 {
+        error!("CRITICAL ERROR: Only {}/9 IMUs initialized successfully!", healthy_count);
+        core::panic!("IMU Initialization Failed");
     }
 
     // Configure USART1 TX DMA at 921,600 baud
