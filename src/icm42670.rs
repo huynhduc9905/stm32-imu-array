@@ -24,10 +24,12 @@ pub fn init_imu(spi: &mut SoftSpiArray, dev: usize) -> bool {
     if who != EXPECTED_WHO_AM_I {
         return false;
     }
-    // Turn on Accel & Gyro in Low-Noise Mode
-    spi.read_reg(dev, REG_PWR_MGMT0);
-    // Config Accel: 16g, 400Hz
-    // Config Gyro: 2000dps, 400Hz
+    // Set Gyro: ±2000 dps, 800 Hz ODR (0x06)
+    spi.write_reg(dev, REG_GYRO_CONFIG0, 0x06);
+    // Set Accel: ±16g, 800 Hz ODR (0x06)
+    spi.write_reg(dev, REG_ACCEL_CONFIG0, 0x06);
+    // Enable Accel & Gyro in Low-Noise Mode (0x0F)
+    spi.write_reg(dev, REG_PWR_MGMT0, 0x0F);
     true
 }
 

@@ -59,6 +59,13 @@ impl<'a> SoftSpiArray<'a> {
         val
     }
 
+    pub fn write_reg(&mut self, dev: usize, reg: u8, val: u8) {
+        self.select(dev);
+        self.transfer_byte(reg & 0x7F);
+        self.transfer_byte(val);
+        self.deselect(dev);
+    }
+
     pub fn read_burst(&mut self, dev: usize, reg: u8, buf: &mut [u8]) {
         self.select(dev);
         self.transfer_byte(reg | 0x80);
