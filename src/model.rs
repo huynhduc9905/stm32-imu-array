@@ -30,6 +30,20 @@ pub enum FaultCode {
     Watchdog = 8,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum FrameType {
+    Sample = 0,
+    Status = 1,
+    Fault = 2,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CalibrationState {
+    UncalibratedTimingRelease = 0,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Counters {
     pub deadline_overruns: u32,
@@ -42,4 +56,19 @@ pub struct Counters {
 pub struct TimingMetrics {
     pub sweep_cycles: u32,
     pub event_to_queue_cycles: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TelemetryFrame {
+    pub frame_type: FrameType,
+    pub sequence: u32,
+    pub event_timestamp_us: u64,
+    pub stream_state: StreamState,
+    pub sync_state: SyncState,
+    pub calibration_state: CalibrationState,
+    pub fault: FaultCode,
+    pub timing: TimingMetrics,
+    pub counters: Counters,
+    pub accel_mps2: [f32; 3],
+    pub gyro_rps: [f32; 3],
 }
