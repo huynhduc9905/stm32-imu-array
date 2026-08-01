@@ -1,5 +1,6 @@
 from host.qualify_phase1 import evaluate_qualification, evaluate_from_frames, write_qualification_json
 from host.imu_protocol import FrameType, FaultCode
+from host.qualify_phase1 import evaluate_capture_report
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -230,3 +231,25 @@ def test_write_qualification_json(tmp_path):
     assert loaded["passed"] is True
     assert loaded["skew_us"] == 8
     assert loaded["reason"] is None
+
+
+def test_capture_report_rejects_failed_empty_capture():
+    """A recorder's no_frames failure must never turn into qualification PASS."""
+    verdict = evaluate_capture_report(
+        {
+            "passed": False,
+            "first_failure": "no_frames",
+            "total_frames": 0,
+            "sync_state_qualified": True,
+            "sequence_gaps": 0,
+            "crc_errors": 0,
+            "resynchronizations": 0,
+            "deadline_overruns": 0,
+            "spi_errors": 0,
+            "queue_overflows": 0,
+            "uart_errors": 0,
+            "fault_frames": 0,
+        }
+    )
+    assert verdict["passed"] is False
+    assert verdict["reason"] == "no_frames"

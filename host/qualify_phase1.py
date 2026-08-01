@@ -221,6 +221,17 @@ def evaluate_capture_report(report: dict) -> dict:
     reason = None
     criteria = {}
 
+    # The recorder is authoritative about raw capture integrity. In particular,
+    # an empty capture otherwise has zero anomalies and must never qualify.
+    capture_passed = report.get("passed", False)
+    total_frames = report.get("total_frames", 0)
+    criteria["capture_passed"] = capture_passed
+    criteria["total_frames"] = total_frames
+    if not capture_passed:
+        reason = report.get("first_failure") or "capture_failed"
+    elif total_frames <= 0:
+        reason = "no_frames"
+
     # Check sync state
     sync_qualified = report.get("sync_state_qualified", False)
     criteria["sync_state_qualified"] = sync_qualified
