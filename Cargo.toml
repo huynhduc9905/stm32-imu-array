@@ -26,6 +26,10 @@ defmt-rtt = "0.4.0"
 panic-probe = { version = "0.3.1", features = ["print-defmt"] }
 micromath = "2.1.0"
 
+[features]
+default = []
+diagnostic-unsynced = []
+
 [profile.release]
 opt-level = "s"
 lto = true
