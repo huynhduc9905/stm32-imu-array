@@ -187,29 +187,155 @@ def _fail(expected_events: int, by_sensor: dict[int, dict], reason: str) -> dict
     }
 
 
+def evaluate_capture_report(report: dict) -> dict:
+    """Evaluate a capture report.json from record_imu against strict Phase 1 criteria.
+
+    Strict pass requires ALL of:
+      - sync_state == QUALIFIED (sync_state_qualified == True)
+      - sequence_gaps == 0
+      - crc_errors == 0
+      - resynchronizations == 0
+      - deadline_overruns == 0
+      - spi_errors == 0
+      - queue_overflows == 0
+      - uart_errors == 0
+      - fault_frames == 0
+
+    Returns a qualification verdict dict with:
+      - passed: bool
+      - reason: str | None (first failure reason)
+      - criteria: dict of checked fields and their values
+      - duration_us: int
+    """
+    STRICT_ZERO_FIELDS = [
+        "sequence_gaps",
+        "crc_errors",
+        "resynchronizations",
+        "deadline_overruns",
+        "spi_errors",
+        "queue_overflows",
+        "uart_errors",
+        "fault_frames",
+    ]
+
+    reason = None
+    criteria = {}
+
+    # Check sync state
+    sync_qualified = report.get("sync_state_qualified", False)
+    criteria["sync_state_qualified"] = sync_qualified
+    if not sync_qualified and reason is None:
+        reason = "non_qualified_sync"
+
+    # Check zero-requirement fields
+    for field in STRICT_ZERO_FIELDS:
+        value = report.get(field, 0)
+        criteria[field] = value
+        if value != 0 and reason is None:
+            reason = field
+
+    passed = reason is None
+
+    return {
+        "passed": passed,
+        "reason": reason,
+        "criteria": criteria,
+        "duration_us": report.get("duration_us", 0),
+        "valid_samples": report.get("valid_samples", 0),
+        "total_frames": report.get("total_frames", 0),
+    }
+
+
+def print_qualification_table(verdict: dict) -> None:
+    """Print a concise terminal table of the qualification verdict."""
+    status = "PASS" if verdict["passed"] else "FAIL"
+    print(f"\n{'=' * 60}")
+    print(f"  PHASE 1 QUALIFICATION: {status}")
+    print(f"{'=' * 60}")
+    print(f"  {'Criterion':<30} {'Value':<10} {'Status':<8}")
+    print(f"  {'-' * 50}")
+
+    for key, value in verdict["criteria"].items():
+        if key == "sync_state_qualified":
+            ok = "OK" if value else "FAIL"
+        else:
+            ok = "OK" if value == 0 else "FAIL"
+        print(f"  {key:<30} {str(value):<10} {ok:<8}")
+
+    print(f"  {'-' * 50}")
+    duration_s = verdict["duration_us"] / 1e6 if verdict["duration_us"] else 0
+    print(f"  Duration:       {duration_s:.3f} s")
+    print(f"  Valid samples:  {verdict['valid_samples']}")
+    print(f"  Total frames:   {verdict['total_frames']}")
+    if verdict["reason"]:
+        print(f"  First failure:  {verdict['reason']}")
+    print(f"{'=' * 60}\n")
+
+
 def main() -> None:
-    """CLI entry point: reads frames from a binary file and produces qualification.json."""
-    if len(sys.argv) < 3:
-        print("Usage: python -m host.qualify_phase1 <input_frames.bin> <output.json>")
-        sys.exit(1)
+    """CLI entry point.
 
-    from host.imu_protocol import decode_frame, FRAME_LEN
+    Modes:
+      1. Legacy: python -m host.qualify_phase1 <input_frames.bin> <output.json>
+      2. Report: python -m host.qualify_phase1 --report <report.json> [--output <verdict.json>]
+    """
+    import argparse
 
-    input_path = Path(sys.argv[1])
-    output_path = Path(sys.argv[2])
+    parser = argparse.ArgumentParser(
+        prog="qualify_phase1",
+        description="Phase 1 FSYNC qualification evaluator for STM32 IMU array.",
+    )
+    subparsers = parser.add_subparsers(dest="command")
 
-    data = input_path.read_bytes()
-    frames = []
-    offset = 0
-    while offset + FRAME_LEN <= len(data):
-        frame = decode_frame(data[offset : offset + FRAME_LEN])
-        if frame is not None:
-            frames.append(frame)
-        offset += FRAME_LEN
+    # Legacy mode (positional args)
+    legacy = subparsers.add_parser("legacy", help="Legacy: evaluate raw frames binary")
+    legacy.add_argument("input_frames", help="Path to binary frames file")
+    legacy.add_argument("output_json", help="Path to write qualification JSON")
 
-    report = evaluate_from_frames(frames, expected_events=480_000)
-    write_qualification_json(report, output_path)
-    print(json.dumps(report, indent=2))
+    # Report mode
+    report_cmd = subparsers.add_parser("report", help="Evaluate a record_imu report.json")
+    report_cmd.add_argument("report_json", help="Path to report.json from record_imu")
+    report_cmd.add_argument("--output", "-o", help="Path to write verdict JSON", default=None)
+
+    args = parser.parse_args()
+
+    if args.command == "report":
+        report_path = Path(args.report_json)
+        report_data = json.loads(report_path.read_text())
+        verdict = evaluate_capture_report(report_data)
+        print_qualification_table(verdict)
+
+        if args.output:
+            output_path = Path(args.output)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(output_path, "w") as f:
+                json.dump(verdict, f, indent=2)
+                f.write("\n")
+
+        sys.exit(0 if verdict["passed"] else 1)
+
+    elif args.command == "legacy":
+        from host.imu_protocol import decode_frame, FRAME_LEN
+
+        input_path = Path(args.input_frames)
+        output_path = Path(args.output_json)
+
+        data = input_path.read_bytes()
+        frames = []
+        offset = 0
+        while offset + FRAME_LEN <= len(data):
+            frame = decode_frame(data[offset : offset + FRAME_LEN])
+            if frame is not None:
+                frames.append(frame)
+            offset += FRAME_LEN
+
+        report = evaluate_from_frames(frames, expected_events=480_000)
+        write_qualification_json(report, output_path)
+        print(json.dumps(report, indent=2))
+
+    else:
+        parser.print_help()
+        sys.exit(0)
 
 
 if __name__ == "__main__":
