@@ -1,62 +1,38 @@
-// ARM binary context: original V1 serialize_packet for firmware use.
-// This code is compiled only when building the ARM binary (main.rs includes this as `mod protocol`).
-#[cfg(target_arch = "arm")]
-use crate::fusion::FusedImuData;
+//! V2 telemetry wire protocol — 70-byte production frame format.
+//!
+//! This module is available on ALL targets (ARM and host) and is the
+//! production wire format for telemetry. It serializes the full rich
+//! `TelemetryFrame` including Status, Fault, timing metrics, and counters.
+//!
+//! Layout (70 bytes):
+//!   [0..2]   sync word (0xAA, 0x55)
+//!   [2]      version (2)
+//!   [3]      frame_type enum
+//!   [4..8]   sequence (u32 LE)
+//!   [8..16]  event_timestamp_us (u64 LE)
+//!   [16]     stream_state enum
+//!   [17]     sync_state enum
+//!   [18]     calibration_state enum
+//!   [19]     fault code enum
+//!   [20..24] sweep_cycles (u32 LE)
+//!   [24..28] event_to_queue_cycles (u32 LE)
+//!   [28..32] deadline_overruns counter (u32 LE)
+//!   [32..36] spi_errors counter (u32 LE)
+//!   [36..40] queue_overflows counter (u32 LE)
+//!   [40..44] uart_errors counter (u32 LE)
+//!   [44..56] accel_mps2 [f32; 3] LE
+//!   [56..68] gyro_rps [f32; 3] LE
+//!   [68..70] CRC-16/CCITT over bytes [0..68]
 
-#[cfg(target_arch = "arm")]
-pub const SYNC_BYTES: [u8; 2] = [0xAA, 0x55];
-
-#[cfg(target_arch = "arm")]
-#[inline(always)]
-pub fn serialize_packet(seq: u32, timestamp_us: u64, fused: &FusedImuData, buf: &mut [u8; 40]) {
-    buf[0..2].copy_from_slice(&SYNC_BYTES);
-    buf[2..6].copy_from_slice(&seq.to_le_bytes());
-    buf[6..14].copy_from_slice(&timestamp_us.to_le_bytes());
-
-    buf[14..18].copy_from_slice(&fused.accel_fused[0].to_le_bytes());
-    buf[18..22].copy_from_slice(&fused.accel_fused[1].to_le_bytes());
-    buf[22..26].copy_from_slice(&fused.accel_fused[2].to_le_bytes());
-
-    buf[26..30].copy_from_slice(&fused.gyro_fused[0].to_le_bytes());
-    buf[30..34].copy_from_slice(&fused.gyro_fused[1].to_le_bytes());
-    buf[34..38].copy_from_slice(&fused.gyro_fused[2].to_le_bytes());
-
-    let crc = compute_crc16(&buf[0..38]);
-    buf[38..40].copy_from_slice(&crc.to_le_bytes());
-}
-
-#[cfg(target_arch = "arm")]
-#[inline(always)]
-fn compute_crc16(data: &[u8]) -> u16 {
-    let mut crc = 0xFFFFu16;
-    for &byte in data {
-        crc ^= (byte as u16) << 8;
-        for _ in 0..8 {
-            if (crc & 0x8000) != 0 {
-                crc = (crc << 1) ^ 0x1021;
-            } else {
-                crc <<= 1;
-            }
-        }
-    }
-    crc
-}
-
-// Host (non-ARM) context: V2 model-based protocol for library use and testing.
-#[cfg(not(target_arch = "arm"))]
 use crate::model::{
     CalibrationState, Counters, FaultCode, FrameType, StreamState, SyncState, TelemetryFrame,
     TimingMetrics,
 };
 
-#[cfg(not(target_arch = "arm"))]
 pub const FRAME_LEN: usize = 70;
-#[cfg(not(target_arch = "arm"))]
 pub const SYNC_WORD: [u8; 2] = [0xAA, 0x55];
-#[cfg(not(target_arch = "arm"))]
 pub const VERSION: u8 = 2;
 
-#[cfg(not(target_arch = "arm"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProtocolError {
     BadSync,
@@ -65,7 +41,7 @@ pub enum ProtocolError {
     CrcMismatch { expected: u16, actual: u16 },
 }
 
-#[cfg(not(target_arch = "arm"))]
+/// Serialize a `TelemetryFrame` into the 70-byte V2 wire format.
 pub fn serialize_v2(frame: &TelemetryFrame, buf: &mut [u8; FRAME_LEN]) {
     buf[0] = SYNC_WORD[0];
     buf[1] = SYNC_WORD[1];
@@ -93,7 +69,7 @@ pub fn serialize_v2(frame: &TelemetryFrame, buf: &mut [u8; FRAME_LEN]) {
     buf[68..70].copy_from_slice(&crc.to_le_bytes());
 }
 
-#[cfg(not(target_arch = "arm"))]
+/// Decode a 70-byte V2 wire frame into a `TelemetryFrame`.
 pub fn decode_v2(buf: &[u8; FRAME_LEN]) -> Result<TelemetryFrame, ProtocolError> {
     if buf[0] != SYNC_WORD[0] || buf[1] != SYNC_WORD[1] {
         return Err(ProtocolError::BadSync);
@@ -192,7 +168,7 @@ pub fn decode_v2(buf: &[u8; FRAME_LEN]) -> Result<TelemetryFrame, ProtocolError>
     })
 }
 
-#[cfg(not(target_arch = "arm"))]
+/// CRC-16/CCITT (poly 0x1021, init 0xFFFF).
 pub fn crc16_ccitt(data: &[u8]) -> u16 {
     let mut crc = 0xFFFFu16;
     for &byte in data {

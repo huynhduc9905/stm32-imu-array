@@ -1,4 +1,45 @@
 use crate::model::{Counters, FaultCode, StreamState, SyncState};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Lock-free flag for telemetry→acquisition UART fault signaling.
+///
+/// The telemetry task (producer) calls `signal()` on UART write failure.
+/// The acquisition task (consumer) calls `take()` each loop iteration to
+/// check and clear the flag, converting it to `FaultCode::Uart` via `HealthMachine`.
+///
+/// This is a coalescing flag, not a counter — multiple UART errors between
+/// acquisition loop checks merge into a single fault signal. The `uart_errors`
+/// counter in `HealthMachine` tracks the count.
+pub struct UartFaultFlag {
+    flag: AtomicBool,
+}
+
+impl UartFaultFlag {
+    /// Create a new flag in the cleared state.
+    pub const fn new() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+        }
+    }
+
+    /// Signal a UART fault (called by the telemetry task).
+    /// Multiple calls before `take()` coalesce into one signal.
+    pub fn signal(&self) {
+        self.flag.store(true, Ordering::Release);
+    }
+
+    /// Check and clear the UART fault flag (called by the acquisition task).
+    /// Returns `true` if a fault was signaled since the last `take()`.
+    pub fn take(&self) -> bool {
+        self.flag.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Default for UartFaultFlag {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Snapshot of the health state machine at a point in time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

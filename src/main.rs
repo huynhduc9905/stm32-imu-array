@@ -7,10 +7,19 @@ mod fusion;
 #[allow(dead_code)]
 mod icm42670;
 #[cfg(target_arch = "arm")]
-mod protocol;
+#[allow(dead_code)]
+mod protocol_v1;
 #[cfg(target_arch = "arm")]
 mod soft_spi;
 
+#[cfg(target_arch = "arm")]
+use stm32f4_imu_array::health::{HealthMachine, UartFaultFlag};
+#[cfg(target_arch = "arm")]
+use stm32f4_imu_array::model::{
+    CalibrationState, FaultCode, FrameType, StreamState, SyncState, TelemetryFrame, TimingMetrics,
+};
+#[cfg(target_arch = "arm")]
+use stm32f4_imu_array::protocol::{serialize_v2, FRAME_LEN};
 #[cfg(target_arch = "arm")]
 use stm32f4_imu_array::qualification::{FsyncObservation, QualificationAccumulator};
 #[cfg(target_arch = "arm")]
@@ -19,6 +28,8 @@ use stm32f4_imu_array::sync::{
     QualificationController, QualificationOutcome, SyncGenerator, MAX_SKEW_US,
     QUALIFICATION_EVENTS,
 };
+#[cfg(target_arch = "arm")]
+use stm32f4_imu_array::timing::{elapsed_cycles, TimingBudget};
 
 #[cfg(target_arch = "arm")]
 use defmt::*;
@@ -43,19 +54,56 @@ use embassy_stm32::Config;
 use embassy_time::{Duration, Ticker};
 
 #[cfg(target_arch = "arm")]
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+#[cfg(target_arch = "arm")]
+use embassy_sync::channel::Channel;
+
+#[cfg(target_arch = "arm")]
 use crate::fusion::ArrayFusionEngine;
 #[cfg(target_arch = "arm")]
 use crate::icm42670::{
     configure_fsync_timestamping, configure_imu, read_fsync_observation, read_imu_raw, RawImuSample,
 };
 #[cfg(target_arch = "arm")]
-use crate::protocol::serialize_packet;
-#[cfg(target_arch = "arm")]
 use crate::soft_spi::SoftSpiArray;
+
+// ─── Static SPSC Channel: acquisition → telemetry ───────────────────────────────
+
+#[cfg(target_arch = "arm")]
+static TELEMETRY_CHANNEL: Channel<CriticalSectionRawMutex, TelemetryFrame, 4> = Channel::new();
+
+// ─── Static UART Fault Flag: telemetry → acquisition (C1) ──────────────────────
+//
+// Lock-free atomic flag. Telemetry task signals on UART write failure;
+// acquisition task checks and converts to FaultCode::Uart each loop iteration.
+
+#[cfg(target_arch = "arm")]
+static UART_FAULT_FLAG: UartFaultFlag = UartFaultFlag::new();
+
+// ─── DWT Cycle Counter Helpers ──────────────────────────────────────────────────
+
+/// CPU frequency: 168 MHz → 168 cycles per microsecond.
+#[cfg(target_arch = "arm")]
+const CYCLES_PER_US: u32 = 168;
+
+/// Read the DWT CYCCNT register (cycle counter).
+#[cfg(target_arch = "arm")]
+#[inline(always)]
+fn dwt_cyccnt() -> u32 {
+    // SAFETY: DWT CYCCNT at 0xE000_1004 is a read-only counter after enable; no side effects.
+    unsafe { core::ptr::read_volatile(0xE000_1004 as *const u32) }
+}
+
+// ─── Watchdog Type Alias ─────────────────────────────────────────────────────────
+
+#[cfg(target_arch = "arm")]
+type Iwdg = embassy_stm32::wdg::IndependentWatchdog<'static, embassy_stm32::peripherals::IWDG>;
+
+// ─── Main Entry Point ────────────────────────────────────────────────────────────
 
 #[cfg(target_arch = "arm")]
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
     let mut config = Config::default();
     config.rcc.hse = Some(Hse {
         freq: Hertz(8_000_000),
@@ -76,6 +124,38 @@ async fn main(_spawner: Spawner) {
 
     let p = embassy_stm32::init(config);
     info!("Initializing STM32F405 9-IMU Array Firmware at 168 MHz SYSCLK...");
+
+    // ─── Phase 0: Read and clear RCC IWDG reset flag ───────────────────────────
+    // RCC base: 0x4002_3800, CSR offset: 0x74
+    // Bit 29 = IWDGRSTF (independent watchdog reset flag)
+    // Bit 24 = RMVF (writing 1 clears all reset flags)
+    let iwdg_reset_detected = unsafe {
+        let rcc_csr = 0x4002_3874 as *const u32;
+        (core::ptr::read_volatile(rcc_csr) & (1 << 29)) != 0
+    };
+    if iwdg_reset_detected {
+        // Clear all reset flags by setting RMVF (bit 24)
+        unsafe {
+            let rcc_csr = 0x4002_3874 as *mut u32;
+            let val = core::ptr::read_volatile(rcc_csr);
+            core::ptr::write_volatile(rcc_csr, val | (1 << 24));
+        }
+        info!("IWDG reset flag detected and cleared — will emit Watchdog fault frame");
+    }
+
+    // ─── Enable DWT cycle counter ──────────────────────────────────────────────
+    // SAFETY: We are in the main task before spawning others; exclusive access.
+    unsafe {
+        // DCB DEMCR register at 0xE000_EDFC — set TRCENA (bit 24) to unlock DWT
+        let demcr = 0xE000_EDFC as *mut u32;
+        core::ptr::write_volatile(demcr, core::ptr::read_volatile(demcr) | (1 << 24));
+        // DWT CYCCNT at 0xE000_1004 — reset to 0
+        let cyccnt = 0xE000_1004 as *mut u32;
+        core::ptr::write_volatile(cyccnt, 0);
+        // DWT CTRL at 0xE000_1000 — set CYCCNTENA (bit 0)
+        let dwt_ctrl = 0xE000_1000 as *mut u32;
+        core::ptr::write_volatile(dwt_ctrl, core::ptr::read_volatile(dwt_ctrl) | 1);
+    }
 
     // Power enable IMU Array and wait for internal regulators to stabilize
     let _en_imu = Output::new(p.PC4, Level::High, Speed::High);
@@ -140,8 +220,6 @@ async fn main(_spawner: Spawner) {
     let mut qual_ctrl = QualificationController::new(QUALIFICATION_EVENTS);
     let mut qual_ticker = Ticker::every(Duration::from_hz(800));
     let mut previous_tags: [Option<u16>; 9] = [None; 9];
-    // Accumulate per-sensor last-observed raw_tag values from real FSYNC reads.
-    // These are the actual hardware-observed timestamps used for skew evaluation.
     let mut last_observed_tags: [u16; 9] = [0u16; 9];
 
     info!(
@@ -157,11 +235,9 @@ async fn main(_spawner: Spawner) {
             match read_fsync_observation(&mut spi, i, previous_tags[i as usize]) {
                 Ok(obs) => {
                     previous_tags[i as usize] = Some(obs.raw_tag);
-                    // Retain the most recent real tag for final skew evaluation
                     last_observed_tags[i as usize] = obs.raw_tag;
                 }
                 Err(_) => {
-                    // Sensor read error during qualification (stale/absent/SPI fault)
                     qual_ctrl.tick_sensor_error(i);
                     tick_ok = false;
                     break;
@@ -176,15 +252,12 @@ async fn main(_spawner: Spawner) {
     // ─── Phase 4: Evaluate qualification ───────────────────────────────────────
     let outcome = if qual_ctrl.has_sensor_error() {
         QualificationOutcome::Failed {
-            fault: stm32f4_imu_array::model::FaultCode::Sync,
+            fault: FaultCode::Sync,
             reason: stm32f4_imu_array::sync::QualificationFailReason::SensorReadError {
                 sensor: qual_ctrl.sensor_read_error.unwrap_or(0),
             },
         }
     } else {
-        // Populate accumulator with real per-sensor observed tags (converted to µs).
-        // The ICM-42670-P FSYNC timestamp register counts at 1µs resolution,
-        // so raw_tag directly represents microseconds.
         let mut acc = QualificationAccumulator::new(MAX_SKEW_US);
         for i in 0..9u8 {
             acc.record(
@@ -205,44 +278,293 @@ async fn main(_spawner: Spawner) {
     // ─── Phase 5: Gate streaming on qualification result ───────────────────────
     if !streaming_allowed(&outcome) {
         error!("Qualification FAILED — entering Fault state, no streaming");
-        // Fault: loop forever, never start valid sample streaming
         loop {
             embassy_time::Timer::after(Duration::from_secs(1)).await;
         }
     }
 
+    // ─── Phase 6: Configure USART1 and IWDG, spawn tasks ──────────────────────
+
     // Configure USART1 TX DMA at 921,600 baud
     let mut uart_config = UartConfig::default();
     uart_config.baudrate = 921_600;
-    let mut usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, uart_config).unwrap();
+    let usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, uart_config).unwrap();
 
+    // Configure Independent Watchdog: 100ms timeout (~80 missed 800Hz ticks)
+    // The watchdog is NOT started here — it is unleashed inside the acquisition
+    // task after the first successful handoff, eliminating the boot→first-feed race.
+    let iwdg = Iwdg::new(p.IWDG, 100_000); // 100ms timeout in microseconds
+
+    // Spawn the telemetry (consumer) task
+    spawner
+        .spawn(telemetry_task(usart_tx))
+        .expect("telemetry_task spawn failed");
+
+    // Run the acquisition (producer) task inline in main
+    acquisition_task(spi, sync_state, iwdg_reset_detected, iwdg).await;
+}
+
+// ─── Acquisition Task (Producer) ────────────────────────────────────────────────
+//
+// Owns: SPI bus, fusion engine, health machine, timing budget, watchdog.
+// Produces: TelemetryFrame into the static channel.
+// Feeds the watchdog ONLY after a successful queue handoff in Streaming state.
+// Checks UART_FAULT_FLAG each iteration and converts to FaultCode::Uart (C1).
+
+#[cfg(target_arch = "arm")]
+async fn acquisition_task(
+    mut spi: SoftSpiArray<'static>,
+    sync_state: SyncState,
+    iwdg_reset_at_boot: bool,
+    mut iwdg: Iwdg,
+) {
     let fusion_engine = ArrayFusionEngine::new();
-    let mut ticker = Ticker::every(Duration::from_hz(800));
+    let mut health = HealthMachine::new(0); // Zero recovery budget: any fault is permanent
+
+    // Advance health through the init path (already passed at this point)
+    health.on_init_ok(); // Boot → SensorInit
+    health.on_init_ok(); // SensorInit → SyncQualification
+    health.on_sync_ok(); // SyncQualification → Streaming
+
+    let budget = TimingBudget::phase1();
+    let sender = TELEMETRY_CHANNEL.sender();
     let mut seq = 0u32;
     let mut samples = [RawImuSample::default(); 9];
-    let mut tx_buf = [0u8; 40];
+    let mut ticker = Ticker::every(Duration::from_hz(800));
+    let mut watchdog_started = false;
 
-    info!("Starting 800Hz Telemetry Stream at 168 MHz CPU...");
+    // If a watchdog reset was detected at boot, emit a Fault frame immediately
+    if iwdg_reset_at_boot {
+        health.on_fault(FaultCode::Watchdog);
+        let snap = health.snapshot();
+        let fault_frame = TelemetryFrame {
+            frame_type: FrameType::Fault,
+            sequence: seq,
+            event_timestamp_us: embassy_time::Instant::now().as_micros(),
+            stream_state: snap.state,
+            sync_state,
+            calibration_state: CalibrationState::UncalibratedTimingRelease,
+            fault: FaultCode::Watchdog,
+            timing: TimingMetrics::default(),
+            counters: snap.counters,
+            accel_mps2: [0.0; 3],
+            gyro_rps: [0.0; 3],
+        };
+        // Best-effort enqueue of watchdog fault frame
+        let _ = sender.try_send(fault_frame);
+        // Watchdog fault is permanent — loop without feeding IWDG
+        loop {
+            ticker.next().await;
+        }
+    }
+
+    info!("Starting 800Hz acquisition task at 168 MHz CPU...");
 
     loop {
         ticker.next().await;
-        let ts = embassy_time::Instant::now().as_micros();
 
+        // ─── C1: Check UART fault flag from telemetry task ─────────────────────
+        if UART_FAULT_FLAG.take() {
+            health.on_fault(FaultCode::Uart);
+            let snap = health.snapshot();
+            let fault_frame = TelemetryFrame {
+                frame_type: FrameType::Fault,
+                sequence: seq,
+                event_timestamp_us: embassy_time::Instant::now().as_micros(),
+                stream_state: snap.state,
+                sync_state,
+                calibration_state: CalibrationState::UncalibratedTimingRelease,
+                fault: snap.latched_fault,
+                timing: TimingMetrics::default(),
+                counters: snap.counters,
+                accel_mps2: [0.0; 3],
+                gyro_rps: [0.0; 3],
+            };
+            let _ = sender.try_send(fault_frame);
+            seq = seq.wrapping_add(1);
+            // No watchdog feed — will reset
+            continue;
+        }
+
+        // If already in fault, do not feed watchdog, do not produce valid samples
+        if health.snapshot().state == StreamState::Fault {
+            // Fault is permanent (0 recovery budget) — just tick forever.
+            // Watchdog will fire and reset the MCU.
+            continue;
+        }
+
+        let event_start = dwt_cyccnt();
+        let event_ts = embassy_time::Instant::now().as_micros();
+
+        // ─── Batch-read all 9 IMUs ─────────────────────────────────────────────
+        let sweep_start = dwt_cyccnt();
+        let mut imu_fault = false;
         #[allow(clippy::needless_range_loop)]
         for i in 0..9u8 {
             match read_imu_raw(&mut spi, i) {
                 Ok(sample) => samples[i as usize] = sample,
                 Err(_) => {
-                    // On read failure, use previous sample (fail-safe)
+                    imu_fault = true;
+                    break;
                 }
             }
         }
+        let sweep_end = dwt_cyccnt();
+        let sweep_cycles = elapsed_cycles(sweep_start, sweep_end);
 
+        // ─── IMU read fault → fail-closed ──────────────────────────────────────
+        if imu_fault {
+            health.on_fault(FaultCode::Spi);
+            let snap = health.snapshot();
+            let fault_frame = TelemetryFrame {
+                frame_type: FrameType::Fault,
+                sequence: seq,
+                event_timestamp_us: event_ts,
+                stream_state: snap.state,
+                sync_state,
+                calibration_state: CalibrationState::UncalibratedTimingRelease,
+                fault: snap.latched_fault,
+                timing: TimingMetrics {
+                    sweep_cycles,
+                    event_to_queue_cycles: 0,
+                },
+                counters: snap.counters,
+                accel_mps2: [0.0; 3],
+                gyro_rps: [0.0; 3],
+            };
+            // Enqueue fault frame only if slot available; don't block
+            let _ = sender.try_send(fault_frame);
+            seq = seq.wrapping_add(1);
+            // No watchdog feed — will reset
+            continue;
+        }
+
+        // ─── Fuse samples ──────────────────────────────────────────────────────
         let fused = fusion_engine.fuse(&samples);
-        serialize_packet(seq, ts, &fused, &mut tx_buf);
-        let _ = usart_tx.write(&tx_buf).await;
 
+        // ─── Timing budget evaluation ──────────────────────────────────────────
+        let handoff_point = dwt_cyccnt();
+        let event_to_queue_cycles = elapsed_cycles(event_start, handoff_point);
+        let sweep_us = sweep_cycles / CYCLES_PER_US;
+        let handoff_us = event_to_queue_cycles / CYCLES_PER_US;
+
+        if !budget.accepts(sweep_us, handoff_us) {
+            health.on_fault(FaultCode::Deadline);
+            let snap = health.snapshot();
+            let fault_frame = TelemetryFrame {
+                frame_type: FrameType::Fault,
+                sequence: seq,
+                event_timestamp_us: event_ts,
+                stream_state: snap.state,
+                sync_state,
+                calibration_state: CalibrationState::UncalibratedTimingRelease,
+                fault: snap.latched_fault,
+                timing: TimingMetrics {
+                    sweep_cycles,
+                    event_to_queue_cycles,
+                },
+                counters: snap.counters,
+                accel_mps2: [0.0; 3],
+                gyro_rps: [0.0; 3],
+            };
+            let _ = sender.try_send(fault_frame);
+            seq = seq.wrapping_add(1);
+            // No watchdog feed — will reset
+            continue;
+        }
+
+        // ─── Build valid sample frame ──────────────────────────────────────────
+        let snap = health.snapshot();
+        let frame = TelemetryFrame {
+            frame_type: FrameType::Sample,
+            sequence: seq,
+            event_timestamp_us: event_ts,
+            stream_state: snap.state,
+            sync_state,
+            calibration_state: CalibrationState::UncalibratedTimingRelease,
+            fault: snap.latched_fault,
+            timing: TimingMetrics {
+                sweep_cycles,
+                event_to_queue_cycles,
+            },
+            counters: snap.counters,
+            accel_mps2: fused.accel_fused,
+            gyro_rps: fused.gyro_fused,
+        };
+
+        // ─── Enqueue frame — full channel is fail-closed ───────────────────────
+        if sender.try_send(frame).is_err() {
+            health.on_fault(FaultCode::QueueOverflow);
+            let snap = health.snapshot();
+            let fault_frame = TelemetryFrame {
+                frame_type: FrameType::Fault,
+                sequence: seq,
+                event_timestamp_us: event_ts,
+                stream_state: snap.state,
+                sync_state,
+                calibration_state: CalibrationState::UncalibratedTimingRelease,
+                fault: snap.latched_fault,
+                timing: TimingMetrics {
+                    sweep_cycles,
+                    event_to_queue_cycles,
+                },
+                counters: snap.counters,
+                accel_mps2: [0.0; 3],
+                gyro_rps: [0.0; 3],
+            };
+            // Try to enqueue fault frame; if still full, that's fine — we're in fault
+            let _ = sender.try_send(fault_frame);
+            seq = seq.wrapping_add(1);
+            // No watchdog feed — will reset
+            continue;
+        }
+
+        // ─── Healthy handoff complete → feed watchdog ──────────────────────────
+        // Start IWDG on first successful handoff (eliminates boot→first-feed race)
+        if !watchdog_started {
+            iwdg.unleash();
+            watchdog_started = true;
+            info!("IWDG started with 100ms timeout after first successful handoff");
+        }
+        health.on_sample_ok();
+        iwdg.pet();
         seq = seq.wrapping_add(1);
+    }
+}
+
+// ─── Telemetry Task (Consumer) ──────────────────────────────────────────────────
+//
+// Owns: UART TX DMA handle, frame serialization buffer.
+// Receives frames from the channel and serializes them over UART using V2 protocol.
+// UART write failure signals UART_FAULT_FLAG → acquisition converts to FaultCode::Uart (C1).
+
+#[cfg(target_arch = "arm")]
+#[embassy_executor::task]
+async fn telemetry_task(
+    mut usart_tx: UartTx<
+        'static,
+        embassy_stm32::peripherals::USART1,
+        embassy_stm32::peripherals::DMA2_CH7,
+    >,
+) {
+    let receiver = TELEMETRY_CHANNEL.receiver();
+    // V2 wire format buffer (70 bytes) — production protocol with full metadata (I1)
+    let mut tx_buf = [0u8; FRAME_LEN];
+
+    loop {
+        let frame = receiver.receive().await;
+
+        // Serialize using V2 protocol: full TelemetryFrame with Status/Fault/timing/counters
+        serialize_v2(&frame, &mut tx_buf);
+
+        // UART write — never ignore the result
+        if usart_tx.write(&tx_buf).await.is_err() {
+            // C1: Signal UART fault to acquisition task via atomic flag.
+            // Acquisition will convert this to FaultCode::Uart, increment uart_errors,
+            // stop valid samples, and starve watchdog.
+            UART_FAULT_FLAG.signal();
+            defmt::error!("UART write failed — fault signaled to acquisition");
+        }
     }
 }
 
