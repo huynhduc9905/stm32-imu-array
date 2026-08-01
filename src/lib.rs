@@ -1,5 +1,6 @@
 #![no_std]
 
+pub mod early_fault;
 pub mod health;
 pub mod icm42670;
 pub mod model;

@@ -13,6 +13,8 @@ mod protocol_v1;
 mod soft_spi;
 
 #[cfg(target_arch = "arm")]
+use stm32f4_imu_array::early_fault::build_early_fault_frame;
+#[cfg(target_arch = "arm")]
 use stm32f4_imu_array::health::{HealthMachine, UartFaultFlag};
 #[cfg(target_arch = "arm")]
 use stm32f4_imu_array::model::{
@@ -157,6 +159,14 @@ async fn main(spawner: Spawner) {
         core::ptr::write_volatile(dwt_ctrl, core::ptr::read_volatile(dwt_ctrl) | 1);
     }
 
+    // ─── Early USART1 Init: emit fault frames for pre-streaming failures ─────
+    // USART1 must be available BEFORE IMU init so that any early failure
+    // (configuration, FSYNC, qualification) can emit a V2 Fault frame to the
+    // host before entering the fail-closed halt loop.
+    let mut uart_config = UartConfig::default();
+    uart_config.baudrate = 921_600;
+    let mut usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, uart_config).unwrap();
+
     // Power enable IMU Array and wait for internal regulators to stabilize
     let _en_imu = Output::new(p.PC4, Level::High, Speed::High);
     embassy_time::Timer::after(Duration::from_millis(50)).await;
@@ -191,9 +201,13 @@ async fn main(spawner: Spawner) {
             }
             Err(e) => {
                 error!("IMU #{}: configuration FAILED: {:?}", i, e);
-                // Configuration failure → Fault, never stream
+                // Configuration failure → emit V2 Fault frame, then fail-closed halt
+                let fault_frame = build_early_fault_frame(FaultCode::Init);
+                let mut tx_buf = [0u8; FRAME_LEN];
+                serialize_v2(&fault_frame, &mut tx_buf);
+                let _ = usart_tx.write(&tx_buf).await;
                 loop {
-                    // Fault state: halt here. Task 8 hardware evidence.
+                    // Fault state: halt here. Watchdog not fed → MCU resets.
                     embassy_time::Timer::after(Duration::from_secs(1)).await;
                 }
             }
@@ -208,7 +222,11 @@ async fn main(spawner: Spawner) {
     for i in 0..9u8 {
         if let Err(e) = configure_fsync_timestamping(&mut spi, i) {
             error!("IMU #{}: FSYNC config FAILED: {:?}", i, e);
-            // FSYNC configuration failure → Fault, never stream
+            // FSYNC configuration failure → emit V2 Fault frame, then fail-closed halt
+            let fault_frame = build_early_fault_frame(FaultCode::Sync);
+            let mut tx_buf = [0u8; FRAME_LEN];
+            serialize_v2(&fault_frame, &mut tx_buf);
+            let _ = usart_tx.write(&tx_buf).await;
             loop {
                 embassy_time::Timer::after(Duration::from_secs(1)).await;
             }
@@ -278,17 +296,17 @@ async fn main(spawner: Spawner) {
     // ─── Phase 5: Gate streaming on qualification result ───────────────────────
     if !streaming_allowed(&outcome) {
         error!("Qualification FAILED — entering Fault state, no streaming");
+        // Qualification failure → emit V2 Fault frame, then fail-closed halt
+        let fault_frame = build_early_fault_frame(FaultCode::Sync);
+        let mut tx_buf = [0u8; FRAME_LEN];
+        serialize_v2(&fault_frame, &mut tx_buf);
+        let _ = usart_tx.write(&tx_buf).await;
         loop {
             embassy_time::Timer::after(Duration::from_secs(1)).await;
         }
     }
 
-    // ─── Phase 6: Configure USART1 and IWDG, spawn tasks ──────────────────────
-
-    // Configure USART1 TX DMA at 921,600 baud
-    let mut uart_config = UartConfig::default();
-    uart_config.baudrate = 921_600;
-    let usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, uart_config).unwrap();
+    // ─── Phase 6: Configure IWDG, spawn tasks ───────────────────────────────────
 
     // Configure Independent Watchdog: 100ms timeout (~80 missed 800Hz ticks)
     // The watchdog is NOT started here — it is unleashed inside the acquisition
