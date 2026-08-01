@@ -17,15 +17,42 @@ struct CsPin {
 }
 
 const CS_MAP: [CsPin; 9] = [
-    CsPin { bsrr: 0x4002_0418 as *mut u32, pin_mask: 1 << 12 }, // CS1 PB12
-    CsPin { bsrr: 0x4002_0418 as *mut u32, pin_mask: 1 << 11 }, // CS2 PB11
-    CsPin { bsrr: 0x4002_0418 as *mut u32, pin_mask: 1 << 10 }, // CS3 PB10
-    CsPin { bsrr: 0x4002_0418 as *mut u32, pin_mask: 1 << 15 }, // CS4 PB15
-    CsPin { bsrr: 0x4002_0418 as *mut u32, pin_mask: 1 << 13 }, // CS5 PB13
-    CsPin { bsrr: 0x4002_0418 as *mut u32, pin_mask: 1 << 14 }, // CS6 PB14
-    CsPin { bsrr: 0x4002_0818 as *mut u32, pin_mask: 1 << 8  }, // CS7 PC8
-    CsPin { bsrr: 0x4002_0818 as *mut u32, pin_mask: 1 << 9  }, // CS8 PC9
-    CsPin { bsrr: 0x4002_0818 as *mut u32, pin_mask: 1 << 7  }, // CS9 PC7
+    CsPin {
+        bsrr: 0x4002_0418 as *mut u32,
+        pin_mask: 1 << 12,
+    }, // CS1 PB12
+    CsPin {
+        bsrr: 0x4002_0418 as *mut u32,
+        pin_mask: 1 << 11,
+    }, // CS2 PB11
+    CsPin {
+        bsrr: 0x4002_0418 as *mut u32,
+        pin_mask: 1 << 10,
+    }, // CS3 PB10
+    CsPin {
+        bsrr: 0x4002_0418 as *mut u32,
+        pin_mask: 1 << 15,
+    }, // CS4 PB15
+    CsPin {
+        bsrr: 0x4002_0418 as *mut u32,
+        pin_mask: 1 << 13,
+    }, // CS5 PB13
+    CsPin {
+        bsrr: 0x4002_0418 as *mut u32,
+        pin_mask: 1 << 14,
+    }, // CS6 PB14
+    CsPin {
+        bsrr: 0x4002_0818 as *mut u32,
+        pin_mask: 1 << 8,
+    }, // CS7 PC8
+    CsPin {
+        bsrr: 0x4002_0818 as *mut u32,
+        pin_mask: 1 << 9,
+    }, // CS8 PC9
+    CsPin {
+        bsrr: 0x4002_0818 as *mut u32,
+        pin_mask: 1 << 7,
+    }, // CS9 PC7
 ];
 
 impl<'a> SoftSpiArray<'a> {
@@ -36,7 +63,12 @@ impl<'a> SoftSpiArray<'a> {
         cs: [Output<'a, AnyPin>; 9],
     ) -> Self {
         miso.set_as_input(Pull::Up);
-        Self { sclk, mosi, miso, cs }
+        Self {
+            sclk,
+            mosi,
+            miso,
+            cs,
+        }
     }
 
     #[inline(always)]

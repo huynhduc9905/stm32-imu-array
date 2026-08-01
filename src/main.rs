@@ -1,28 +1,47 @@
-#![no_std]
-#![no_main]
+#![cfg_attr(target_arch = "arm", no_std)]
+#![cfg_attr(target_arch = "arm", no_main)]
 
-mod soft_spi;
-mod icm42670;
+#[cfg(target_arch = "arm")]
 mod fusion;
+#[cfg(target_arch = "arm")]
+mod icm42670;
+#[cfg(target_arch = "arm")]
 mod protocol;
+#[cfg(target_arch = "arm")]
+mod soft_spi;
 
+#[cfg(target_arch = "arm")]
 use defmt::*;
+#[cfg(target_arch = "arm")]
 use defmt_rtt as _;
+#[cfg(target_arch = "arm")]
 use panic_probe as _;
 
+#[cfg(target_arch = "arm")]
 use embassy_executor::Spawner;
+#[cfg(target_arch = "arm")]
 use embassy_stm32::gpio::{Flex, Level, Output, Speed};
+#[cfg(target_arch = "arm")]
 use embassy_stm32::rcc::*;
+#[cfg(target_arch = "arm")]
 use embassy_stm32::time::Hertz;
+#[cfg(target_arch = "arm")]
 use embassy_stm32::usart::{Config as UartConfig, UartTx};
+#[cfg(target_arch = "arm")]
 use embassy_stm32::Config;
+#[cfg(target_arch = "arm")]
 use embassy_time::{Duration, Ticker};
 
-use crate::soft_spi::SoftSpiArray;
-use crate::icm42670::{init_imu, read_imu_raw, RawImuSample};
+#[cfg(target_arch = "arm")]
 use crate::fusion::ArrayFusionEngine;
+#[cfg(target_arch = "arm")]
+use crate::icm42670::{init_imu, read_imu_raw, RawImuSample};
+#[cfg(target_arch = "arm")]
 use crate::protocol::serialize_packet;
+#[cfg(target_arch = "arm")]
+use crate::soft_spi::SoftSpiArray;
 
+#[cfg(target_arch = "arm")]
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let mut config = Config::default();
@@ -80,7 +99,10 @@ async fn main(_spawner: Spawner) {
     }
 
     if healthy_count != 9 {
-        error!("CRITICAL ERROR: Only {}/9 IMUs initialized successfully!", healthy_count);
+        error!(
+            "CRITICAL ERROR: Only {}/9 IMUs initialized successfully!",
+            healthy_count
+        );
         core::panic!("IMU Initialization Failed");
     }
 
@@ -101,6 +123,7 @@ async fn main(_spawner: Spawner) {
         ticker.next().await;
         let ts = embassy_time::Instant::now().as_micros();
 
+        #[allow(clippy::needless_range_loop)]
         for i in 0..9 {
             samples[i] = read_imu_raw(&mut spi, i);
         }
@@ -112,3 +135,6 @@ async fn main(_spawner: Spawner) {
         seq = seq.wrapping_add(1);
     }
 }
+
+#[cfg(not(target_arch = "arm"))]
+fn main() {}

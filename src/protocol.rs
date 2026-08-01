@@ -3,12 +3,7 @@ use crate::fusion::FusedImuData;
 pub const SYNC_BYTES: [u8; 2] = [0xAA, 0x55];
 
 #[inline(always)]
-pub fn serialize_packet(
-    seq: u32,
-    timestamp_us: u64,
-    fused: &FusedImuData,
-    buf: &mut [u8; 40],
-) {
+pub fn serialize_packet(seq: u32, timestamp_us: u64, fused: &FusedImuData, buf: &mut [u8; 40]) {
     buf[0..2].copy_from_slice(&SYNC_BYTES);
     buf[2..6].copy_from_slice(&seq.to_le_bytes());
     buf[6..14].copy_from_slice(&timestamp_us.to_le_bytes());
