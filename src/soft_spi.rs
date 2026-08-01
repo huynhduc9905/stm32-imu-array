@@ -1,5 +1,17 @@
 use embassy_stm32::gpio::{AnyPin, Flex, Output, Pull};
 
+use crate::icm42670::{ImuError, SpiTransport};
+
+/// Maximum valid device index (0..=8, nine sensors).
+pub const MAX_DEVICE_INDEX: usize = 8;
+
+/// Typed error for SPI array operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpiArrayError {
+    /// Device index out of valid range (must be 0..=8).
+    InvalidDevice(usize),
+}
+
 pub struct SoftSpiArray<'a> {
     #[allow(dead_code)]
     sclk: Output<'a, AnyPin>,
@@ -134,5 +146,70 @@ impl<'a> SoftSpiArray<'a> {
             *b = self.transfer_byte(0x00);
         }
         self.deselect(dev);
+    }
+
+    // --- Checked API: validates device index before every operation ---
+
+    /// Validate a device index is in range (0..=8).
+    #[inline]
+    fn validate_device(dev: usize) -> Result<(), SpiArrayError> {
+        if dev > MAX_DEVICE_INDEX {
+            Err(SpiArrayError::InvalidDevice(dev))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Checked read: returns a typed error if `dev` is out of range.
+    pub fn read_reg_checked(&mut self, dev: usize, reg: u8) -> Result<u8, SpiArrayError> {
+        Self::validate_device(dev)?;
+        Ok(self.read_reg(dev, reg))
+    }
+
+    /// Checked write: returns a typed error if `dev` is out of range.
+    pub fn write_reg_checked(&mut self, dev: usize, reg: u8, val: u8) -> Result<(), SpiArrayError> {
+        Self::validate_device(dev)?;
+        self.write_reg(dev, reg, val);
+        Ok(())
+    }
+
+    /// Checked burst read: returns a typed error if `dev` is out of range.
+    pub fn read_burst_checked(
+        &mut self,
+        dev: usize,
+        reg: u8,
+        buf: &mut [u8],
+    ) -> Result<(), SpiArrayError> {
+        Self::validate_device(dev)?;
+        self.read_burst(dev, reg, buf);
+        Ok(())
+    }
+}
+
+// --- SpiTransport implementation for real hardware ---
+
+impl<'a> SpiTransport for SoftSpiArray<'a> {
+    fn read_reg(&mut self, dev: u8, reg: u8) -> Result<u8, ImuError> {
+        self.read_reg_checked(dev as usize, reg)
+            .map_err(|_| ImuError::InvalidDevice(dev))
+    }
+
+    fn write_reg(&mut self, dev: u8, reg: u8, val: u8) -> Result<(), ImuError> {
+        self.write_reg_checked(dev as usize, reg, val)
+            .map_err(|_| ImuError::InvalidDevice(dev))
+    }
+
+    fn read_burst(&mut self, dev: u8, reg: u8, buf: &mut [u8]) -> Result<(), ImuError> {
+        self.read_burst_checked(dev as usize, reg, buf)
+            .map_err(|_| ImuError::InvalidDevice(dev))
+    }
+
+    fn delay_us(&mut self, us: u32) {
+        // Busy-wait spin loop for embedded context.
+        // At 168 MHz, ~42 cycles per us. This is an approximation.
+        let cycles = us * 42;
+        for _ in 0..cycles {
+            cortex_m::asm::nop();
+        }
     }
 }

@@ -4,6 +4,7 @@
 #[cfg(target_arch = "arm")]
 mod fusion;
 #[cfg(target_arch = "arm")]
+#[allow(dead_code)]
 mod icm42670;
 #[cfg(target_arch = "arm")]
 mod protocol;
@@ -35,7 +36,7 @@ use embassy_time::{Duration, Ticker};
 #[cfg(target_arch = "arm")]
 use crate::fusion::ArrayFusionEngine;
 #[cfg(target_arch = "arm")]
-use crate::icm42670::{init_imu, read_imu_raw, RawImuSample};
+use crate::icm42670::{configure_imu, read_imu_raw, RawImuSample};
 #[cfg(target_arch = "arm")]
 use crate::protocol::serialize_packet;
 #[cfg(target_arch = "arm")]
@@ -88,22 +89,20 @@ async fn main(_spawner: Spawner) {
 
     let mut spi = SoftSpiArray::new(sclk.degrade(), mosi.degrade(), miso.degrade(), cs);
 
-    // Init all IMUs with strict health check
-    let mut healthy_count = 0u8;
-    for i in 0..9 {
-        let ok = init_imu(&mut spi, i);
-        info!("IMU #{}: init = {}", i, ok);
-        if ok {
-            healthy_count += 1;
+    // Init all IMUs with hardened configuration and readback verification
+    for i in 0..9u8 {
+        match configure_imu(&mut spi, i) {
+            Ok(report) => {
+                info!(
+                    "IMU #{}: configured OK (WHO_AM_I=0x{:02x})",
+                    i, report.who_am_i
+                );
+            }
+            Err(e) => {
+                error!("IMU #{}: configuration FAILED: {:?}", i, e);
+                core::panic!("IMU Initialization Failed");
+            }
         }
-    }
-
-    if healthy_count != 9 {
-        error!(
-            "CRITICAL ERROR: Only {}/9 IMUs initialized successfully!",
-            healthy_count
-        );
-        core::panic!("IMU Initialization Failed");
     }
 
     // Configure USART1 TX DMA at 921,600 baud
@@ -124,8 +123,13 @@ async fn main(_spawner: Spawner) {
         let ts = embassy_time::Instant::now().as_micros();
 
         #[allow(clippy::needless_range_loop)]
-        for i in 0..9 {
-            samples[i] = read_imu_raw(&mut spi, i);
+        for i in 0..9u8 {
+            match read_imu_raw(&mut spi, i) {
+                Ok(sample) => samples[i as usize] = sample,
+                Err(_) => {
+                    // On read failure, use previous sample (fail-safe)
+                }
+            }
         }
 
         let fused = fusion_engine.fuse(&samples);
