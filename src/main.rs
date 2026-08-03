@@ -822,43 +822,38 @@ async fn usb_telemetry_task(mut class: CdcAcmClass<'static, UsbDriver>) {
     let mut tx_buf = [0u8; FRAME_LEN];
 
     loop {
-        // Wait for the host to open the port and configure the USB device.
-        // wait_connection() unblocks when the bulk endpoint is enabled
-        // (i.e., the host sent SET_CONFIGURATION and the port is open).
-        class.wait_connection().await;
+        let frame = receiver.receive().await;
+        serialize_v2(&frame, &mut tx_buf);
 
-        // Stream frames until the endpoint becomes disabled (port closed,
-        // USB suspend, or write stall). On any write failure: go back to
-        // wait_connection() so we resume cleanly on reconnect.
-        loop {
-            let frame = receiver.receive().await;
-            serialize_v2(&frame, &mut tx_buf);
+        // If the host has not opened the port (DTR false), discard the frame so
+        // the channel stays drained and QueueOverflow can't trigger a fault.
+        // This is the "discard-until-connected" contract from the design spec.
+        if !class.dtr() {
+            continue;
+        }
 
-            let mut stalled = false;
-            for chunk in frame_chunks(&tx_buf) {
-                match with_timeout(Duration::from_millis(50), class.write_packet(chunk)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(_)) => {
-                        // Endpoint disabled (port closed / USB reset)
-                        break;
-                    }
-                    Err(_) => {
-                        // write_packet timed out while endpoint still enabled →
-                        // host has the port open but stopped draining (stall)
-                        stalled = true;
-                        break;
-                    }
+        // Host has the port open — stream the frame.
+        let mut stalled = false;
+        for chunk in frame_chunks(&tx_buf) {
+            match with_timeout(Duration::from_millis(50), class.write_packet(chunk)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    // Endpoint disabled (port closed / USB reset). Benign: go
+                    // back to polling dtr() on the next frame.
+                    break;
+                }
+                Err(_) => {
+                    // write_packet timed out while endpoint still enabled.
+                    // Host has the port open but stopped draining → stall fault.
+                    stalled = true;
+                    break;
                 }
             }
+        }
 
-            if stalled {
-                UART_FAULT_FLAG.signal(); // maps to TELEMETRY_FAULT (FaultCode::Usb)
-                defmt::error!("USB telemetry stall — fault signaled to acquisition");
-            }
-
-            if stalled || !class.dtr() {
-                break; // exit inner loop → wait_connection() again
-            }
+        if stalled {
+            UART_FAULT_FLAG.signal(); // maps to TELEMETRY_FAULT (FaultCode::Usb)
+            defmt::error!("USB telemetry stall — fault signaled to acquisition");
         }
     }
 }
