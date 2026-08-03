@@ -48,12 +48,22 @@ use embassy_stm32::gpio::{Flex, Level, Output, Speed};
 use embassy_stm32::rcc::*;
 #[cfg(target_arch = "arm")]
 use embassy_stm32::time::Hertz;
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "uart-telemetry"))]
 use embassy_stm32::usart::{Config as UartConfig, UartTx};
 #[cfg(target_arch = "arm")]
 use embassy_stm32::Config;
 #[cfg(target_arch = "arm")]
 use embassy_time::{Duration, Ticker};
+
+// ─── USB CDC imports (default transport) ────────────────────────────────────────
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+use embassy_stm32::usb_otg::{Driver as OtgDriver, Config as OtgConfig, InterruptHandler as OtgIrq};
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+use embassy_usb::{Builder, Config as UsbConfig, UsbDevice};
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+use static_cell::StaticCell;
 
 #[cfg(target_arch = "arm")]
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -68,6 +78,16 @@ use crate::icm42670::{
 };
 #[cfg(target_arch = "arm")]
 use crate::soft_spi::SoftSpiArray;
+
+// ─── USB OTG FS driver type alias and interrupt binding ─────────────────────────
+
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+type UsbDriver = OtgDriver<'static, embassy_stm32::peripherals::USB_OTG_FS>;
+
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+embassy_stm32::bind_interrupts!(struct Irqs {
+    OTG_FS => OtgIrq<embassy_stm32::peripherals::USB_OTG_FS>;
+});
 
 // ─── Static SPSC Channel: acquisition → telemetry ───────────────────────────────
 
@@ -159,13 +179,76 @@ async fn main(spawner: Spawner) {
         core::ptr::write_volatile(dwt_ctrl, core::ptr::read_volatile(dwt_ctrl) | 1);
     }
 
-    // ─── Early USART1 Init: emit fault frames for pre-streaming failures ─────
+    // ─── Early USART1 Init (uart-telemetry feature only) ──────────────────────
     // USART1 must be available BEFORE IMU init so that any early failure
     // (configuration, FSYNC, qualification) can emit a V2 Fault frame to the
     // host before entering the fail-closed halt loop.
+    #[cfg(feature = "uart-telemetry")]
     let mut uart_config = UartConfig::default();
-    uart_config.baudrate = 921_600;
+    #[cfg(feature = "uart-telemetry")]
+    {
+        uart_config.baudrate = 921_600;
+    }
+    #[cfg(feature = "uart-telemetry")]
     let mut usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, uart_config).unwrap();
+
+    // ─── Early USB CDC Init (default transport) ─────────────────────────────────
+    // USB must be available BEFORE IMU init so that any early failure can emit
+    // a V2 Fault frame to the host before entering the fail-closed halt loop.
+    #[cfg(not(feature = "uart-telemetry"))]
+    static EP_OUT_BUF: StaticCell<[u8; 256]> = StaticCell::new();
+    #[cfg(not(feature = "uart-telemetry"))]
+    let ep_out_buf = EP_OUT_BUF.init([0u8; 256]);
+    #[cfg(not(feature = "uart-telemetry"))]
+    let mut otg_config = OtgConfig::default();
+    #[cfg(not(feature = "uart-telemetry"))]
+    {
+        otg_config.vbus_detection = false;
+    }
+    #[cfg(not(feature = "uart-telemetry"))]
+    let driver = OtgDriver::new_fs(p.USB_OTG_FS, Irqs, p.PA12, p.PA11, ep_out_buf, otg_config);
+
+    #[cfg(not(feature = "uart-telemetry"))]
+    let mut usb_config = UsbConfig::new(0x0483, 0x5740);
+    #[cfg(not(feature = "uart-telemetry"))]
+    {
+        usb_config.manufacturer = Some("Tastevn");
+        usb_config.product = Some("9-IMU Array Telemetry");
+        usb_config.serial_number = Some("IMU-ARRAY-1");
+        usb_config.max_packet_size_0 = 64;
+        usb_config.max_power = 100;
+    }
+
+    #[cfg(not(feature = "uart-telemetry"))]
+    static DEVICE_DESC: StaticCell<[u8; 256]> = StaticCell::new();
+    #[cfg(not(feature = "uart-telemetry"))]
+    static CONFIG_DESC: StaticCell<[u8; 256]> = StaticCell::new();
+    #[cfg(not(feature = "uart-telemetry"))]
+    static BOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
+    #[cfg(not(feature = "uart-telemetry"))]
+    static MSOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
+    #[cfg(not(feature = "uart-telemetry"))]
+    static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
+    #[cfg(not(feature = "uart-telemetry"))]
+    static CDC_STATE: StaticCell<CdcState> = StaticCell::new();
+
+    #[cfg(not(feature = "uart-telemetry"))]
+    let mut builder = Builder::new(
+        driver,
+        usb_config,
+        DEVICE_DESC.init([0; 256]),
+        CONFIG_DESC.init([0; 256]),
+        BOS_DESC.init([0; 256]),
+        MSOS_DESC.init([0; 256]),
+        CONTROL_BUF.init([0; 64]),
+    );
+    #[cfg(not(feature = "uart-telemetry"))]
+    let mut class = CdcAcmClass::new(&mut builder, CDC_STATE.init(CdcState::new()), 64);
+    #[cfg(not(feature = "uart-telemetry"))]
+    let usb_device = builder.build();
+
+    #[cfg(not(feature = "uart-telemetry"))]
+    spawner.spawn(usb_device_task(usb_device)).expect("usb_device_task spawn failed");
 
     // Power enable IMU Array and wait for internal regulators to stabilize
     let _en_imu = Output::new(p.PC4, Level::High, Speed::High);
@@ -205,7 +288,10 @@ async fn main(spawner: Spawner) {
                 let fault_frame = build_early_fault_frame(FaultCode::Init);
                 let mut tx_buf = [0u8; FRAME_LEN];
                 serialize_v2(&fault_frame, &mut tx_buf);
+                #[cfg(feature = "uart-telemetry")]
                 let _ = usart_tx.write(&tx_buf).await;
+                #[cfg(not(feature = "uart-telemetry"))]
+                cdc_write_best_effort(&mut class, &tx_buf).await;
                 loop {
                     // Fault state: halt here. Watchdog not fed → MCU resets.
                     embassy_time::Timer::after(Duration::from_secs(1)).await;
@@ -226,7 +312,10 @@ async fn main(spawner: Spawner) {
             let fault_frame = build_early_fault_frame(FaultCode::Sync);
             let mut tx_buf = [0u8; FRAME_LEN];
             serialize_v2(&fault_frame, &mut tx_buf);
+            #[cfg(feature = "uart-telemetry")]
             let _ = usart_tx.write(&tx_buf).await;
+            #[cfg(not(feature = "uart-telemetry"))]
+            cdc_write_best_effort(&mut class, &tx_buf).await;
             loop {
                 embassy_time::Timer::after(Duration::from_secs(1)).await;
             }
@@ -324,7 +413,10 @@ async fn main(spawner: Spawner) {
         let fault_frame = build_early_fault_frame(FaultCode::Sync);
         let mut tx_buf = [0u8; FRAME_LEN];
         serialize_v2(&fault_frame, &mut tx_buf);
+        #[cfg(feature = "uart-telemetry")]
         let _ = usart_tx.write(&tx_buf).await;
+        #[cfg(not(feature = "uart-telemetry"))]
+        cdc_write_best_effort(&mut class, &tx_buf).await;
         loop {
             embassy_time::Timer::after(Duration::from_secs(1)).await;
         }
@@ -338,9 +430,14 @@ async fn main(spawner: Spawner) {
     let iwdg = Iwdg::new(p.IWDG, 100_000); // 100ms timeout in microseconds
 
     // Spawn the telemetry (consumer) task
+    #[cfg(feature = "uart-telemetry")]
     spawner
         .spawn(telemetry_task(usart_tx))
         .expect("telemetry_task spawn failed");
+    #[cfg(not(feature = "uart-telemetry"))]
+    spawner
+        .spawn(cdc_telemetry_task(class))
+        .expect("cdc_telemetry_task spawn failed");
 
     // Run the acquisition (producer) task inline in main
     acquisition_task(spi, sync_state, iwdg_reset_detected, iwdg).await;
@@ -602,13 +699,13 @@ async fn acquisition_task(
     }
 }
 
-// ─── Telemetry Task (Consumer) ──────────────────────────────────────────────────
+// ─── Telemetry Task (Consumer — UART) ───────────────────────────────────────────
 //
 // Owns: UART TX DMA handle, frame serialization buffer.
 // Receives frames from the channel and serializes them over UART using V2 protocol.
 // UART write failure signals UART_FAULT_FLAG → acquisition converts to FaultCode::Uart (C1).
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "uart-telemetry"))]
 #[embassy_executor::task]
 async fn telemetry_task(
     mut usart_tx: UartTx<
@@ -634,6 +731,70 @@ async fn telemetry_task(
             // stop valid samples, and starve watchdog.
             UART_FAULT_FLAG.signal();
             defmt::error!("UART write failed — fault signaled to acquisition");
+        }
+    }
+}
+
+// ─── USB Device Task ────────────────────────────────────────────────────────────
+
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+#[embassy_executor::task]
+async fn usb_device_task(mut device: UsbDevice<'static, UsbDriver>) {
+    device.run().await;
+}
+
+// ─── CDC Write Best-Effort ──────────────────────────────────────────────────────
+//
+// Writes a frame in ≤64-byte USB bulk packets with a 50ms timeout per chunk.
+// Best-effort: gives up on stall/disconnect without signaling a fault.
+
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+async fn cdc_write_best_effort(class: &mut CdcAcmClass<'static, UsbDriver>, buf: &[u8]) {
+    use embassy_time::{with_timeout, Duration};
+    use stm32f4_imu_array::telemetry_link::frame_chunks;
+    for chunk in frame_chunks(buf) {
+        if with_timeout(Duration::from_millis(50), class.write_packet(chunk))
+            .await
+            .is_err()
+        {
+            break; // best-effort: give up on stall/disconnect
+        }
+    }
+}
+
+// ─── Telemetry Task (Consumer — USB CDC) ────────────────────────────────────────
+//
+// Owns: CDC ACM class, frame serialization buffer.
+// Receives frames from the channel and serializes them over USB CDC using V2 protocol.
+// USB write failure signals UART_FAULT_FLAG → acquisition converts to FaultCode::Uart (C1).
+
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+#[embassy_executor::task]
+async fn cdc_telemetry_task(mut class: CdcAcmClass<'static, UsbDriver>) {
+    use embassy_time::{with_timeout, Duration};
+    use stm32f4_imu_array::telemetry_link::frame_chunks;
+
+    let receiver = TELEMETRY_CHANNEL.receiver();
+    let mut tx_buf = [0u8; FRAME_LEN];
+
+    loop {
+        let frame = receiver.receive().await;
+        serialize_v2(&frame, &mut tx_buf);
+
+        // Best-effort write: chunk into 64-byte USB bulk packets, 50ms timeout each
+        let mut write_failed = false;
+        for chunk in frame_chunks(&tx_buf) {
+            if with_timeout(Duration::from_millis(50), class.write_packet(chunk))
+                .await
+                .is_err()
+            {
+                write_failed = true;
+                break;
+            }
+        }
+        if write_failed {
+            UART_FAULT_FLAG.signal();
+            defmt::error!("CDC write failed — fault signaled to acquisition");
         }
     }
 }
