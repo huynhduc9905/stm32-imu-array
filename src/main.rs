@@ -237,7 +237,6 @@ async fn main(spawner: Spawner) {
     // ─── Phase 3: Qualification — collect QUALIFICATION_EVENTS observations ────
     let mut qual_ctrl = QualificationController::new(QUALIFICATION_EVENTS);
     let mut qual_ticker = Ticker::every(Duration::from_hz(800));
-    let mut previous_tags: [Option<u16>; 9] = [None; 9];
     let mut last_observed_tags: [u16; 9] = [0u16; 9];
 
     info!(
@@ -250,12 +249,12 @@ async fn main(spawner: Spawner) {
 
         let mut tick_ok = true;
         for i in 0..9u8 {
-            match read_fsync_observation(&mut spi, i, previous_tags[i as usize]) {
+            match read_fsync_observation(&mut spi, i) {
                 Ok(obs) => {
-                    previous_tags[i as usize] = Some(obs.raw_tag);
                     last_observed_tags[i as usize] = obs.raw_tag;
                 }
-                Err(_) => {
+                Err(e) => {
+                    error!("IMU #{}: FSYNC read FAILED: {:?}", i, e);
                     qual_ctrl.tick_sensor_error(i);
                     tick_ok = false;
                     break;

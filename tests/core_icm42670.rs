@@ -368,7 +368,7 @@ fn read_fsync_observation_succeeds_with_nonzero_tag() {
     let mut spi = MockSpi::new();
     spi.registers[0][REG_TMST_FSYNCH as usize] = 0x12;
     spi.registers[0][REG_TMST_FSYNCL as usize] = 0x34;
-    let obs = read_fsync_observation(&mut spi, 0, None).unwrap();
+    let obs = read_fsync_observation(&mut spi, 0).unwrap();
     assert_eq!(obs.raw_tag, 0x1234);
 }
 
@@ -378,7 +378,7 @@ fn read_fsync_observation_returns_absent_on_zero() {
     spi.registers[0][REG_TMST_FSYNCH as usize] = 0x00;
     spi.registers[0][REG_TMST_FSYNCL as usize] = 0x00;
     assert_eq!(
-        read_fsync_observation(&mut spi, 0, None),
+        read_fsync_observation(&mut spi, 0),
         Err(ImuError::FsyncAbsent)
     );
 }
@@ -387,45 +387,24 @@ fn read_fsync_observation_returns_absent_on_zero() {
 fn read_fsync_observation_rejects_invalid_device() {
     let mut spi = MockSpi::new();
     assert_eq!(
-        read_fsync_observation(&mut spi, 10, None),
+        read_fsync_observation(&mut spi, 10),
         Err(ImuError::InvalidDevice(10)),
     );
 }
 
-/// I1: read_fsync_observation rejects a stale/repeated tag.
+/// On ICM-42670 hardware, `TMST_FSYNC` returns the delta between the last FSYNC
+/// edge and the most recent ODR sample. When FSYNC-to-ODR is locked (a healthy
+/// synchronized state), repeated reads return the SAME value. Rejecting these
+/// as "stale" would incorrectly fail qualification for a correctly working
+/// system.  Dead-FSYNC detection requires the FSYNC interrupt-status bit; that
+/// is a separate mechanism not enforced by this read primitive.
 #[test]
-fn read_fsync_observation_rejects_stale_tag() {
+fn read_fsync_observation_accepts_repeated_tag() {
     let mut spi = MockSpi::new();
-    spi.registers[0][REG_TMST_FSYNCH as usize] = 0x12;
-    spi.registers[0][REG_TMST_FSYNCL as usize] = 0x34;
-    // First read with no previous tag -> succeeds
-    let obs = read_fsync_observation(&mut spi, 0, None).unwrap();
-    assert_eq!(obs.raw_tag, 0x1234);
-    // Second read with previous_tag matching current -> stale
-    let err = read_fsync_observation(&mut spi, 0, Some(0x1234)).unwrap_err();
-    assert_eq!(err, ImuError::FsyncStale { tag: 0x1234 });
-}
-
-/// I1: read_fsync_observation accepts a new tag when previous differs.
-#[test]
-fn read_fsync_observation_accepts_new_tag_after_previous() {
-    let mut spi = MockSpi::new();
-    spi.registers[0][REG_TMST_FSYNCH as usize] = 0x12;
-    spi.registers[0][REG_TMST_FSYNCL as usize] = 0x35; // tag = 0x1235
-                                                       // Previous was 0x1234 -> new tag 0x1235 accepted
-    let obs = read_fsync_observation(&mut spi, 0, Some(0x1234)).unwrap();
-    assert_eq!(obs.raw_tag, 0x1235);
-}
-
-/// I1: read_fsync_observation with previous_tag=Some(0) and current=0 -> FsyncAbsent (not stale)
-#[test]
-fn read_fsync_observation_zero_tag_is_absent_not_stale() {
-    let mut spi = MockSpi::new();
-    spi.registers[0][REG_TMST_FSYNCH as usize] = 0x00;
-    spi.registers[0][REG_TMST_FSYNCL as usize] = 0x00;
-    // Zero tag is always FsyncAbsent, regardless of previous_tag
-    assert_eq!(
-        read_fsync_observation(&mut spi, 0, Some(0)),
-        Err(ImuError::FsyncAbsent)
-    );
+    spi.registers[0][REG_TMST_FSYNCH as usize] = 0x02;
+    spi.registers[0][REG_TMST_FSYNCL as usize] = 0xDA; // 0x02DA = 730 (real hw value seen)
+    let a = read_fsync_observation(&mut spi, 0).unwrap();
+    let b = read_fsync_observation(&mut spi, 0).unwrap();
+    assert_eq!(a.raw_tag, 0x02DA);
+    assert_eq!(a.raw_tag, b.raw_tag);
 }

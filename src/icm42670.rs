@@ -333,16 +333,16 @@ pub fn configure_fsync_timestamping(spi: &mut dyn SpiTransport, dev: u8) -> Resu
 
 /// Read the current FSYNC timestamp observation from a sensor.
 ///
-/// The `previous_tag` parameter enables stale-tag rejection:
-/// - If `None`, any non-zero tag is accepted.
-/// - If `Some(prev)`, the new tag must differ from `prev` or `FsyncStale` is returned.
+/// The ICM-42670 `TMST_FSYNC` register holds the delta between the last FSYNC
+/// edge and the most recent ODR sample.  On a healthy locked FSYNC-to-ODR
+/// system, repeated reads return the SAME value; comparing to a prior tag is
+/// therefore not a valid liveness check.  Dead-FSYNC detection must be done
+/// via the FSYNC interrupt-status bit, which is out of scope for this primitive.
 ///
-/// Returns `Err(ImuError::FsyncAbsent)` if both bytes are zero (no event observed).
-/// Returns `Err(ImuError::FsyncStale { tag })` if the tag equals `previous_tag`.
+/// Returns `Err(ImuError::FsyncAbsent)` if both bytes are zero (no event yet).
 pub fn read_fsync_observation(
     spi: &mut dyn SpiTransport,
     dev: u8,
-    previous_tag: Option<u16>,
 ) -> Result<FsyncTimestamp, ImuError> {
     validate_device(dev)?;
     let high = spi.read_reg(dev, REG_TMST_FSYNCH)?;
@@ -350,11 +350,6 @@ pub fn read_fsync_observation(
     let raw_tag = u16::from_be_bytes([high, low]);
     if raw_tag == 0 {
         return Err(ImuError::FsyncAbsent);
-    }
-    if let Some(prev) = previous_tag {
-        if raw_tag == prev {
-            return Err(ImuError::FsyncStale { tag: raw_tag });
-        }
     }
     Ok(FsyncTimestamp { raw_tag })
 }
