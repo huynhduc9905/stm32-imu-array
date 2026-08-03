@@ -440,8 +440,8 @@ async fn main(spawner: Spawner) {
         .expect("telemetry_task spawn failed");
     #[cfg(not(feature = "uart-telemetry"))]
     spawner
-        .spawn(cdc_telemetry_task(class))
-        .expect("cdc_telemetry_task spawn failed");
+        .spawn(usb_telemetry_task(class))
+        .expect("usb_telemetry_task spawn failed");
 
     // Run the acquisition (producer) task inline in main
     acquisition_task(spi, sync_state, iwdg_reset_detected, iwdg).await;
@@ -452,7 +452,13 @@ async fn main(spawner: Spawner) {
 // Owns: SPI bus, fusion engine, health machine, timing budget, watchdog.
 // Produces: TelemetryFrame into the static channel.
 // Feeds the watchdog ONLY after a successful queue handoff in Streaming state.
-// Checks UART_FAULT_FLAG each iteration and converts to FaultCode::Uart (C1).
+// Checks UART_FAULT_FLAG each iteration and converts to TELEMETRY_FAULT (C1).
+// The fault code is build-selected: FaultCode::Uart (UART) or FaultCode::Usb (USB CDC).
+
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+const TELEMETRY_FAULT: FaultCode = FaultCode::Usb;
+#[cfg(all(target_arch = "arm", feature = "uart-telemetry"))]
+const TELEMETRY_FAULT: FaultCode = FaultCode::Uart;
 
 #[cfg(target_arch = "arm")]
 async fn acquisition_task(
@@ -509,7 +515,7 @@ async fn acquisition_task(
 
         // ─── C1: Check UART fault flag from telemetry task ─────────────────────
         if UART_FAULT_FLAG.take() {
-            health.on_fault(FaultCode::Uart);
+            health.on_fault(TELEMETRY_FAULT);
             let snap = health.snapshot();
             let fault_frame = TelemetryFrame {
                 frame_type: FrameType::Fault,
@@ -768,37 +774,50 @@ async fn cdc_write_best_effort(class: &mut CdcAcmClass<'static, UsbDriver>, buf:
 
 // ─── Telemetry Task (Consumer — USB CDC) ────────────────────────────────────────
 //
-// Owns: CDC ACM class, frame serialization buffer.
-// Receives frames from the channel and serializes them over USB CDC using V2 protocol.
-// USB write failure signals UART_FAULT_FLAG → acquisition converts to FaultCode::Uart (C1).
+// Owns: CDC ACM class, frame serialization buffer, link policy.
+// Receives frames from the channel, checks DTR via the link policy, and
+// serializes them over USB CDC using V2 protocol in ≤64-byte chunks.
+// On policy-latched fault (stall timeout) → signals UART_FAULT_FLAG;
+// acquisition maps the flag to TELEMETRY_FAULT (= FaultCode::Usb).
 
 #[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
 #[embassy_executor::task]
-async fn cdc_telemetry_task(mut class: CdcAcmClass<'static, UsbDriver>) {
+async fn usb_telemetry_task(mut class: CdcAcmClass<'static, UsbDriver>) {
     use embassy_time::{with_timeout, Duration};
-    use stm32f4_imu_array::telemetry_link::frame_chunks;
+    use stm32f4_imu_array::telemetry_link::{
+        frame_chunks, FrameAction, UsbLinkPolicy, WriteOutcome,
+    };
 
     let receiver = TELEMETRY_CHANNEL.receiver();
     let mut tx_buf = [0u8; FRAME_LEN];
+    let mut policy = UsbLinkPolicy::new();
 
     loop {
         let frame = receiver.receive().await;
         serialize_v2(&frame, &mut tx_buf);
 
-        // Best-effort write: chunk into 64-byte USB bulk packets, 50ms timeout each
-        let mut write_failed = false;
+        if let FrameAction::Discard = policy.next_action(class.dtr()) {
+            continue; // no host reading yet — drop, no fault
+        }
+
+        let mut outcome = WriteOutcome::Ok;
         for chunk in frame_chunks(&tx_buf) {
-            if with_timeout(Duration::from_millis(50), class.write_packet(chunk))
-                .await
-                .is_err()
-            {
-                write_failed = true;
-                break;
+            match with_timeout(Duration::from_millis(50), class.write_packet(chunk)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    outcome = WriteOutcome::Disconnected;
+                    break;
+                }
+                Err(_) => {
+                    outcome = WriteOutcome::Timeout;
+                    break;
+                }
             }
         }
-        if write_failed {
-            UART_FAULT_FLAG.signal();
-            defmt::error!("CDC write failed — fault signaled to acquisition");
+
+        if policy.on_write(outcome).is_some() {
+            UART_FAULT_FLAG.signal(); // acquisition maps to TELEMETRY_FAULT (= Usb)
+            defmt::error!("USB telemetry stall — fault signaled to acquisition");
         }
     }
 }
