@@ -46,11 +46,21 @@ pub const PWR_MGMT0_ACCEL_GYRO_LN: u8 = 0x0F;
 pub const TMST_CONFIG1_FSYNC_BITS: u8 = 0x03;
 /// FIFO_CONFIG5: bit 0 = FIFO_TMST_FSYNC_EN
 pub const FIFO_CONFIG5_FSYNC_BIT: u8 = 0x01;
-/// FSYNC_CONFIG documented bits mask: bits[6:4] = UI_SEL, bit[1] = clear_on_read, bit[0] = polarity
+/// FSYNC_CONFIG documented bits mask: bits[6:4] = UI_SEL, bit[1] = clear_sel, bit[0] = polarity
 /// Bits 7, 3, 2 are reserved and must be preserved.
 pub const FSYNC_CONFIG_MASK: u8 = 0x73; // bits 6:4, 1, 0
-/// FSYNC_CONFIG desired value: fsync_ui_sel=TMST(0b100)<<4 | clear_on_read(1)<<1 | rising_edge=0
-pub const FSYNC_CONFIG_BITS: u8 = (0x04 << 4) | (1 << 1);
+/// FSYNC_CONFIG desired value: `FSYNC_UI_SEL` = 0b100 (tag to GYRO_ZOUT LSB),
+/// `FSYNC_UI_FLAG_CLEAR_SEL` = 0, `FSYNC_POLARITY` = 0 (rising edge).
+///
+/// `FSYNC_UI_FLAG_CLEAR_SEL` **must** be 0 here. Per DS-000451 the
+/// `TMST_FSYNC` registers hold their captured delta "until the UI Interface
+/// reads the FSYNC tag in the status register". With this bit set to 1 the flag
+/// is only cleared by reading the LSB of the tagged axis, which the
+/// qualification read path does not do — the register then freezes at its first
+/// capture and reports a constant, meaningless delta forever. With the bit
+/// clear, the flag is cleared whenever the UI sensor register is updated, so a
+/// fresh FSYNC→ODR delta is available every ODR period.
+pub const FSYNC_CONFIG_BITS: u8 = 0x04 << 4;
 
 // --- Timing Constants ---
 /// Soft reset delay in microseconds (per datasheet: 1ms recommended).
@@ -329,15 +339,17 @@ pub fn configure_fsync_timestamping(spi: &mut dyn SpiTransport, dev: u8) -> Resu
     Ok(())
 }
 
-/// Read the current FSYNC timestamp observation from a sensor.
+/// Read the current FSYNC timestamp delta from a sensor.
 ///
-/// The ICM-42670 `TMST_FSYNC` register holds the delta between the last FSYNC
-/// edge and the most recent ODR sample.  On a healthy locked FSYNC-to-ODR
-/// system, repeated reads return the SAME value; comparing to a prior tag is
-/// therefore not a valid liveness check.  Dead-FSYNC detection must be done
-/// via the FSYNC interrupt-status bit, which is out of scope for this primitive.
+/// Per DS-000451 the `TMST_FSYNC` registers report "the time delta from the
+/// rising edge of FSYNC to the latest ODR", at 1 µs resolution when
+/// `TMST_CONFIG1.TMST_RES` = 0.
 ///
-/// Returns `Err(ImuError::FsyncAbsent)` if both bytes are zero (no event yet).
+/// A value of zero is returned as a normal observation: it simply means no
+/// FSYNC edge has been captured yet, which is expected before the first edge
+/// after configuration. Deciding whether a sensor ever observed FSYNC is the
+/// accumulator's job, so this function reports the raw fact and does not judge
+/// it. Only a genuine bus or device error is an `Err`.
 pub fn read_fsync_observation(
     spi: &mut dyn SpiTransport,
     dev: u8,
@@ -345,9 +357,7 @@ pub fn read_fsync_observation(
     validate_device(dev)?;
     let high = spi.read_reg(dev, REG_TMST_FSYNCH)?;
     let low = spi.read_reg(dev, REG_TMST_FSYNCL)?;
-    let raw_tag = u16::from_be_bytes([high, low]);
-    if raw_tag == 0 {
-        return Err(ImuError::FsyncAbsent);
-    }
-    Ok(FsyncTimestamp { raw_tag })
+    Ok(FsyncTimestamp {
+        raw_tag: u16::from_be_bytes([high, low]),
+    })
 }

@@ -372,15 +372,16 @@ fn read_fsync_observation_succeeds_with_nonzero_tag() {
     assert_eq!(obs.raw_tag, 0x1234);
 }
 
+/// Per the corrected contract, a zero FSYNC delta is a valid observation: it means
+/// "no FSYNC edge has been captured yet". The accumulator decides whether the sensor
+/// ever observed FSYNC; the read primitive reports the raw value unconditionally.
 #[test]
-fn read_fsync_observation_returns_absent_on_zero() {
+fn read_fsync_observation_returns_zero_as_valid_observation() {
     let mut spi = MockSpi::new();
     spi.registers[0][REG_TMST_FSYNCH as usize] = 0x00;
     spi.registers[0][REG_TMST_FSYNCL as usize] = 0x00;
-    assert_eq!(
-        read_fsync_observation(&mut spi, 0),
-        Err(ImuError::FsyncAbsent)
-    );
+    let obs = read_fsync_observation(&mut spi, 0).unwrap();
+    assert_eq!(obs.raw_tag, 0x0000);
 }
 
 #[test]
@@ -407,4 +408,27 @@ fn read_fsync_observation_accepts_repeated_tag() {
     let b = read_fsync_observation(&mut spi, 0).unwrap();
     assert_eq!(a.raw_tag, 0x02DA);
     assert_eq!(a.raw_tag, b.raw_tag);
+}
+
+/// `FSYNC_UI_FLAG_CLEAR_SEL` (bit 1 of FSYNC_CONFIG register) MUST be 0.
+///
+/// With this bit set to 1, the FSYNC flag is only cleared by reading the LSB
+/// of the tagged axis. Since the qualification read path reads TMST_FSYNC
+/// directly (not the tagged axis LSB), the flag is never cleared and the
+/// register freezes at its first captured value forever — reporting a constant,
+/// meaningless delta. This was the root cause of the frozen-register bug found
+/// on real hardware.
+///
+/// With bit 1 clear, the flag is cleared whenever the UI sensor register is
+/// updated at the next ODR, so a fresh delta is available every ODR period.
+#[test]
+fn fsync_config_bits_has_clear_sel_bit_zero() {
+    // Bit 1 = FSYNC_UI_FLAG_CLEAR_SEL must be 0 in FSYNC_CONFIG_BITS.
+    assert_eq!(
+        FSYNC_CONFIG_BITS & 0x02,
+        0,
+        "FSYNC_UI_FLAG_CLEAR_SEL (bit 1) must be 0; setting it froze the register on real hardware"
+    );
+    // The full value should be 0x40 = FSYNC_UI_SEL=0b100 (gyro Z LSB tag).
+    assert_eq!(FSYNC_CONFIG_BITS, 0x40);
 }

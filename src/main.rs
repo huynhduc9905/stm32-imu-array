@@ -23,11 +23,11 @@ use stm32f4_imu_array::model::{
 #[cfg(target_arch = "arm")]
 use stm32f4_imu_array::protocol::{serialize_v2, FRAME_LEN};
 #[cfg(target_arch = "arm")]
-use stm32f4_imu_array::qualification::{FsyncObservation, QualificationAccumulator};
+use stm32f4_imu_array::qualification::QualificationAccumulator;
 #[cfg(target_arch = "arm")]
 use stm32f4_imu_array::sync::{
     evaluate_accumulator, streaming_allowed, sync_state_after_qualification,
-    QualificationController, QualificationOutcome, SyncGenerator, MAX_SKEW_US,
+    QualificationController, QualificationOutcome, SyncGenerator, ODR_PERIOD_US,
     QUALIFICATION_EVENTS,
 };
 #[cfg(target_arch = "arm")]
@@ -237,7 +237,7 @@ async fn main(spawner: Spawner) {
     // ─── Phase 3: Qualification — collect QUALIFICATION_EVENTS observations ────
     let mut qual_ctrl = QualificationController::new(QUALIFICATION_EVENTS);
     let mut qual_ticker = Ticker::every(Duration::from_hz(800));
-    let mut last_observed_tags: [u16; 9] = [0u16; 9];
+    let mut acc = QualificationAccumulator::new(ODR_PERIOD_US);
 
     info!(
         "Starting sync qualification: {} events",
@@ -251,7 +251,7 @@ async fn main(spawner: Spawner) {
         for i in 0..9u8 {
             match read_fsync_observation(&mut spi, i) {
                 Ok(obs) => {
-                    last_observed_tags[i as usize] = obs.raw_tag;
+                    let _ = acc.record(i, obs.raw_tag);
                 }
                 Err(e) => {
                     error!("IMU #{}: FSYNC read FAILED: {:?}", i, e);
@@ -275,17 +275,6 @@ async fn main(spawner: Spawner) {
             },
         }
     } else {
-        let mut acc = QualificationAccumulator::new(MAX_SKEW_US);
-        for i in 0..9u8 {
-            acc.record(
-                i,
-                FsyncObservation {
-                    event_count: qual_ctrl.events_observed,
-                    tag_us: last_observed_tags[i as usize] as u64,
-                },
-            )
-            .unwrap();
-        }
         evaluate_accumulator(&acc, QUALIFICATION_EVENTS)
     };
 

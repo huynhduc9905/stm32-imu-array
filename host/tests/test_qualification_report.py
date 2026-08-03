@@ -4,17 +4,33 @@ from host.qualify_phase1 import evaluate_capture_report
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Pure evaluation tests
+# Helper to build observations with new schema
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_qualification_requires_all_nine_sensors_and_ten_us_skew():
-    report = evaluate_qualification(
-        expected_events=480000,
-        observations=[{"sensor": i, "events": 480000, "tag_us": 1_000_000 + i} for i in range(9)],
-    )
+def _healthy_obs(events: int = 480000) -> list[dict]:
+    """Build 9 healthy observations with distinct, varying, in-range deltas."""
+    return [
+        {
+            "sensor": i,
+            "events": events,
+            "min_delta_us": 100 + i * 100,
+            "max_delta_us": 106 + i * 100,
+        }
+        for i in range(9)
+    ]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Pure evaluation tests — corrected FSYNC contract
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_qualification_passes_healthy_observations():
+    report = evaluate_qualification(expected_events=480000, observations=_healthy_obs())
     assert report["passed"] is True
-    assert report["skew_us"] == 8
+    assert report["reason"] is None
+    assert report["phase_spread_us"] >= 0
 
 
 def test_qualification_rejects_a_missing_sensor():
@@ -24,45 +40,69 @@ def test_qualification_rejects_a_missing_sensor():
 
 
 def test_qualification_rejects_event_count_mismatch():
-    obs = [{"sensor": i, "events": 480000, "tag_us": 1_000_000 + i} for i in range(9)]
+    obs = _healthy_obs()
     obs[3]["events"] = 479999
     report = evaluate_qualification(expected_events=480000, observations=obs)
     assert report["passed"] is False
     assert report["reason"] == "event_count_mismatch_3"
 
 
-def test_qualification_rejects_skew_exceeded():
-    obs = [{"sensor": i, "events": 100, "tag_us": 1_000_000 + i} for i in range(9)]
-    obs[8]["tag_us"] = 1_000_011  # skew = 11 > 10
+def test_qualification_rejects_fsync_not_observed():
+    """A sensor with max_delta_us=0 never captured a FSYNC edge."""
+    obs = _healthy_obs(events=100)
+    obs[5]["min_delta_us"] = 0
+    obs[5]["max_delta_us"] = 0
     report = evaluate_qualification(expected_events=100, observations=obs)
     assert report["passed"] is False
-    assert report["reason"] == "skew_exceeded"
+    assert report["reason"] == "fsync_not_observed_5"
 
 
-def test_qualification_passes_at_exact_skew_limit():
-    obs = [{"sensor": i, "events": 100, "tag_us": 1_000_000} for i in range(9)]
-    obs[8]["tag_us"] = 1_000_010  # skew = exactly 10
+def test_qualification_rejects_delta_out_of_range():
+    """A delta at or beyond one ODR period (1250us) is invalid."""
+    obs = _healthy_obs(events=100)
+    obs[7]["max_delta_us"] = 1250  # exactly one period → invalid
     report = evaluate_qualification(expected_events=100, observations=obs)
+    assert report["passed"] is False
+    assert report["reason"] == "delta_out_of_range_7"
+
+
+def test_qualification_rejects_delta_not_varying():
+    """A frozen register (min==max) means the register is stale, not that timing is perfect."""
+    obs = _healthy_obs(events=100)
+    obs[2]["min_delta_us"] = 730
+    obs[2]["max_delta_us"] = 730  # stuck — exactly what we saw on hardware
+    report = evaluate_qualification(expected_events=100, observations=obs)
+    assert report["passed"] is False
+    assert report["reason"] == "delta_not_varying_2"
+
+
+def test_qualification_passes_with_large_phase_spread():
+    """ICM-42670-P has no shared clock; ~900µs phase spread is normal and must pass."""
+    obs = [
+        {
+            "sensor": i,
+            "events": 480000,
+            "min_delta_us": 50 + i * 125,
+            "max_delta_us": 56 + i * 125,  # spread = 8*125 = 1000µs
+        }
+        for i in range(9)
+    ]
+    report = evaluate_qualification(expected_events=480000, observations=obs)
     assert report["passed"] is True
-    assert report["skew_us"] == 10
+    assert report["phase_spread_us"] == 1000
 
 
 def test_qualification_report_includes_observed_events():
-    report = evaluate_qualification(
-        expected_events=480000,
-        observations=[{"sensor": i, "events": 480000, "tag_us": 2_000_000 + i} for i in range(9)],
-    )
+    obs = _healthy_obs()
+    report = evaluate_qualification(expected_events=480000, observations=obs)
     assert report["passed"] is True
     assert report["expected_events"] == 480000
     assert report["observed_events"] == [480000] * 9
-    assert report["min_tag_us"] == 2_000_000
-    assert report["max_tag_us"] == 2_000_008
-    assert report["skew_us"] == 8
 
 
 def test_qualification_rejects_partial_sensor_set():
     """Only 8 out of 9 sensors present."""
-    obs = [{"sensor": i, "events": 100, "tag_us": 1_000_000} for i in range(8)]
+    obs = _healthy_obs(events=100)[:8]
     report = evaluate_qualification(expected_events=100, observations=obs)
     assert report["passed"] is False
     assert report["reason"] == "missing_sensor_8"
@@ -75,7 +115,7 @@ def test_qualification_rejects_partial_sensor_set():
 
 def test_sensor_read_error_first_sensor():
     """A sensor with error=True should produce sensor_read_error_N."""
-    obs = [{"sensor": i, "events": 480000, "tag_us": 1_000_000 + i, "error": False} for i in range(9)]
+    obs = _healthy_obs()
     obs[0]["error"] = True
     report = evaluate_qualification(expected_events=480000, observations=obs)
     assert report["passed"] is False
@@ -84,7 +124,7 @@ def test_sensor_read_error_first_sensor():
 
 def test_sensor_read_error_middle_sensor():
     """sensor_read_error_N with sensor index 4."""
-    obs = [{"sensor": i, "events": 480000, "tag_us": 1_000_000 + i, "error": False} for i in range(9)]
+    obs = _healthy_obs()
     obs[4]["error"] = True
     report = evaluate_qualification(expected_events=480000, observations=obs)
     assert report["passed"] is False
@@ -93,7 +133,7 @@ def test_sensor_read_error_middle_sensor():
 
 def test_sensor_read_error_last_sensor():
     """sensor_read_error_N with sensor index 8."""
-    obs = [{"sensor": i, "events": 480000, "tag_us": 1_000_000 + i, "error": False} for i in range(9)]
+    obs = _healthy_obs()
     obs[8]["error"] = True
     report = evaluate_qualification(expected_events=480000, observations=obs)
     assert report["passed"] is False
@@ -102,7 +142,7 @@ def test_sensor_read_error_last_sensor():
 
 def test_sensor_read_error_has_priority_over_count_mismatch():
     """sensor_read_error is checked before event_count_mismatch."""
-    obs = [{"sensor": i, "events": 480000, "tag_us": 1_000_000, "error": False} for i in range(9)]
+    obs = _healthy_obs()
     obs[2]["error"] = True
     obs[5]["events"] = 479000  # Also has count mismatch
     report = evaluate_qualification(expected_events=480000, observations=obs)
@@ -218,10 +258,8 @@ def test_fault_frame_takes_priority_over_subsequent_status():
 
 def test_write_qualification_json(tmp_path):
     """write_qualification_json produces valid JSON file."""
-    report = evaluate_qualification(
-        expected_events=480000,
-        observations=[{"sensor": i, "events": 480000, "tag_us": 1_000_000 + i} for i in range(9)],
-    )
+    obs = _healthy_obs()
+    report = evaluate_qualification(expected_events=480000, observations=obs)
     output = tmp_path / "qualification.json"
     write_qualification_json(report, output)
     assert output.exists()
@@ -229,7 +267,6 @@ def test_write_qualification_json(tmp_path):
     import json
     loaded = json.loads(output.read_text())
     assert loaded["passed"] is True
-    assert loaded["skew_us"] == 8
     assert loaded["reason"] is None
 
 

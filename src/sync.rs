@@ -33,8 +33,15 @@ pub const PULSE_WIDTH_US: u32 = TIM14_PULSE_TICKS * 1_000_000 / APB1_TIMER_CLK_H
 /// 10-minute qualification at 800 Hz: 10 * 60 * 800 = 480_000 events.
 pub const QUALIFICATION_EVENTS: u64 = 480_000;
 
-/// Maximum allowed skew between sensors in microseconds.
-pub const MAX_SKEW_US: u64 = 10;
+/// One ODR period in microseconds at the 800 Hz sampling rate.
+///
+/// A valid `TMST_FSYNC` reading is the interval from the FSYNC rising edge to
+/// the sensor's next ODR sample, so it is strictly less than one ODR period.
+/// This bound replaces the earlier cross-sensor skew limit, which was not
+/// physically achievable: ICM-42670-P has no CLKIN pin, so each sensor's ODR
+/// runs on its own oscillator (±1% initial tolerance with the gyro active) and
+/// the per-sensor FSYNC phases are uncorrelated and continuously drifting.
+pub const ODR_PERIOD_US: u16 = 1_250;
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Compile-time assertions
@@ -49,6 +56,10 @@ const _: () = assert!(
     "Pulse must be exactly 1050 ticks"
 );
 const _: () = assert!(QUALIFICATION_EVENTS == 480_000, "Must be 10min × 800Hz");
+const _: () = assert!(
+    ODR_PERIOD_US as u32 == 1_000_000 / FSYNC_FREQ_HZ,
+    "ODR period must be the exact 800 Hz period in microseconds"
+);
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Qualification result type (bridges QualificationAccumulator → state machine)
@@ -57,8 +68,13 @@ const _: () = assert!(QUALIFICATION_EVENTS == 480_000, "Must be 10min × 800Hz")
 /// Outcome of the sync qualification process.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QualificationOutcome {
-    /// All sensors passed within skew limit.
-    Passed { skew_us: u64 },
+    /// Every sensor observed a live, in-range FSYNC delta.
+    ///
+    /// `phase_spread_us` is informational: it records how far apart the
+    /// sensors' FSYNC→ODR phases were. It is expected to be large (hundreds of
+    /// µs) because ICM-42670-P has no CLKIN and each sensor runs on its own
+    /// oscillator, so it is never a pass/fail criterion.
+    Passed { phase_spread_us: u16 },
     /// Qualification failed — maps to FaultCode::Sync.
     Failed {
         fault: FaultCode,
@@ -70,12 +86,31 @@ pub enum QualificationOutcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QualificationFailReason {
     MissingSensor(u8),
-    EventCountMismatch { sensor: u8 },
-    SkewExceeded { observed_us: u64 },
-    SensorReadError { sensor: u8 },
+    SampleCountMismatch {
+        sensor: u8,
+    },
+    /// The sensor never captured a FSYNC edge — the shared FSYNC line does not
+    /// reach it.
+    FsyncNotObserved {
+        sensor: u8,
+    },
+    /// A delta was at or beyond one ODR period, so it is not a valid interval.
+    DeltaOutOfRange {
+        sensor: u8,
+        observed_us: u16,
+    },
+    /// The delta never changed, so the timestamp register is frozen rather
+    /// than perfectly synchronized.
+    DeltaNotVarying {
+        sensor: u8,
+        stuck_at_us: u16,
+    },
+    SensorReadError {
+        sensor: u8,
+    },
 }
 
-/// Evaluate a completed `QualificationAccumulator` against the expected event count.
+/// Evaluate a completed `QualificationAccumulator` against the expected sample count.
 ///
 /// Returns a `QualificationOutcome` that the state machine can act on.
 pub fn evaluate_accumulator(
@@ -84,17 +119,32 @@ pub fn evaluate_accumulator(
 ) -> QualificationOutcome {
     match acc.finish(expected_events) {
         Ok(report) => QualificationOutcome::Passed {
-            skew_us: report.skew_us,
+            phase_spread_us: report.phase_spread_us,
         },
         Err(e) => {
             let reason = match e {
                 QualificationError::MissingSensor(s) => QualificationFailReason::MissingSensor(s),
-                QualificationError::EventCountMismatch { sensor, .. } => {
-                    QualificationFailReason::EventCountMismatch { sensor }
+                QualificationError::SampleCountMismatch { sensor, .. } => {
+                    QualificationFailReason::SampleCountMismatch { sensor }
                 }
-                QualificationError::SkewExceeded { observed_us, .. } => {
-                    QualificationFailReason::SkewExceeded { observed_us }
+                QualificationError::FsyncNotObserved { sensor } => {
+                    QualificationFailReason::FsyncNotObserved { sensor }
                 }
+                QualificationError::DeltaOutOfRange {
+                    sensor,
+                    observed_us,
+                    ..
+                } => QualificationFailReason::DeltaOutOfRange {
+                    sensor,
+                    observed_us,
+                },
+                QualificationError::DeltaNotVarying {
+                    sensor,
+                    stuck_at_us,
+                } => QualificationFailReason::DeltaNotVarying {
+                    sensor,
+                    stuck_at_us,
+                },
                 QualificationError::InvalidSensor(s) => QualificationFailReason::MissingSensor(s),
             };
             QualificationOutcome::Failed {

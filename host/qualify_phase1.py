@@ -1,7 +1,16 @@
 """Phase 1 FSYNC qualification evaluation and frame consumption.
 
 Evaluates whether all nine sensors observed the expected number of FSYNC events
-with timestamp skew within the 10us limit.
+with correct FSYNC behaviour: all sensors observed FSYNC, deltas in range, and
+deltas varying (register refreshing).
+
+Per TDK DS-000451 (ICM-42670-P):
+- TMST_FSYNC reports "the time delta from the rising edge of FSYNC to the
+  latest ODR", at 1 µs resolution when TMST_RES=0.
+- The part has NO CLKIN pin; each sensor's ODR runs on its own internal
+  oscillator (±1% initial tolerance with gyro active).
+- Cross-sensor FSYNC→ODR phases are therefore uncorrelated and drift
+  continuously, making a tight skew bound physically impossible.
 
 Supports two modes:
 1. Pure evaluation: `evaluate_qualification(expected_events, observations)` — testable logic.
@@ -14,7 +23,9 @@ import sys
 from pathlib import Path
 
 SENSOR_COUNT = 9
-MAX_SKEW_US = 10
+# One ODR period at 800 Hz in microseconds. A valid FSYNC→ODR delta is
+# strictly less than this value.
+ODR_PERIOD_US = 1250
 
 
 def evaluate_qualification(
@@ -23,13 +34,26 @@ def evaluate_qualification(
 ) -> dict:
     """Evaluate a qualification run.
 
+    Criteria (per TDK DS-000451, ICM-42670-P):
+      1. All 9 sensors present.
+      2. No sensor read errors.
+      3. Event counts match expected.
+      4. Every sensor observed at least one non-zero delta (FSYNC reached it).
+      5. No delta at or beyond one ODR period (sane value).
+      6. Every sensor's delta varied at least once (register is refreshing).
+
+    Cross-sensor phase spread is reported but never gates qualification because
+    the sensors share no clock.
+
     Args:
         expected_events: The number of FSYNC events expected (e.g. 480000 for 10 min @ 800Hz).
-        observations: List of dicts with keys "sensor", "events", "tag_us".
+        observations: List of dicts with keys "sensor", "events", "min_delta_us",
+                      "max_delta_us". Legacy keys "tag_us" accepted for backward compat.
+                      Optional key "error": bool.
 
     Returns:
-        A dict with fields: passed, expected_events, observed_events, min_tag_us, max_tag_us,
-        skew_us, reason (None on success, deterministic string on failure).
+        A dict with fields: passed, expected_events, observed_events,
+        phase_spread_us, reason (None on success, deterministic string on failure).
     """
     # Index observations by sensor
     by_sensor: dict[int, dict] = {}
@@ -51,23 +75,38 @@ def evaluate_qualification(
         if by_sensor[i]["events"] != expected_events:
             return _fail(expected_events, by_sensor, f"event_count_mismatch_{i}")
 
-    # Check skew (priority 4: skew exceeded)
-    tags = [by_sensor[i]["tag_us"] for i in range(SENSOR_COUNT)]
-    min_tag = min(tags)
-    max_tag = max(tags)
-    skew = max_tag - min_tag
+    # Check FSYNC was observed: at least one non-zero delta (priority 4)
+    for i in range(SENSOR_COUNT):
+        max_delta = by_sensor[i].get("max_delta_us", by_sensor[i].get("tag_us", 0))
+        if max_delta == 0:
+            return _fail(expected_events, by_sensor, f"fsync_not_observed_{i}")
 
-    if skew > MAX_SKEW_US:
-        return _fail(expected_events, by_sensor, "skew_exceeded")
+    # Check delta in range: must be strictly less than ODR period (priority 5)
+    for i in range(SENSOR_COUNT):
+        max_delta = by_sensor[i].get("max_delta_us", by_sensor[i].get("tag_us", 0))
+        if max_delta >= ODR_PERIOD_US:
+            return _fail(expected_events, by_sensor, f"delta_out_of_range_{i}")
+
+    # Check delta varying: min != max (priority 6)
+    for i in range(SENSOR_COUNT):
+        min_delta = by_sensor[i].get("min_delta_us", by_sensor[i].get("tag_us", 0))
+        max_delta = by_sensor[i].get("max_delta_us", by_sensor[i].get("tag_us", 0))
+        if min_delta == max_delta:
+            return _fail(expected_events, by_sensor, f"delta_not_varying_{i}")
+
+    # Compute informational phase spread (max of max_delta - min of max_delta)
+    max_deltas = [
+        by_sensor[i].get("max_delta_us", by_sensor[i].get("tag_us", 0))
+        for i in range(SENSOR_COUNT)
+    ]
+    phase_spread = max(max_deltas) - min(max_deltas)
 
     # Success
     return {
         "passed": True,
         "expected_events": expected_events,
         "observed_events": [by_sensor[i]["events"] for i in range(SENSOR_COUNT)],
-        "min_tag_us": min_tag,
-        "max_tag_us": max_tag,
-        "skew_us": skew,
+        "phase_spread_us": phase_spread,
         "reason": None,
     }
 
@@ -101,9 +140,7 @@ def evaluate_from_frames(frames: list[dict], expected_events: int) -> dict:
                 "passed": False,
                 "expected_events": expected_events,
                 "observed_events": [0] * SENSOR_COUNT,
-                "min_tag_us": 0,
-                "max_tag_us": 0,
-                "skew_us": 0,
+                "phase_spread_us": 0,
                 "reason": "fault_frame",
                 "fault_code": int(fault_code),
             }
@@ -118,9 +155,7 @@ def evaluate_from_frames(frames: list[dict], expected_events: int) -> dict:
                     "passed": True,
                     "expected_events": expected_events,
                     "observed_events": [expected_events] * SENSOR_COUNT,
-                    "min_tag_us": frame.get("event_timestamp_us", 0),
-                    "max_tag_us": frame.get("event_timestamp_us", 0),
-                    "skew_us": 0,
+                    "phase_spread_us": 0,
                     "reason": None,
                 }
             elif sync_state == 2:
@@ -129,9 +164,7 @@ def evaluate_from_frames(frames: list[dict], expected_events: int) -> dict:
                     "passed": False,
                     "expected_events": expected_events,
                     "observed_events": [0] * SENSOR_COUNT,
-                    "min_tag_us": 0,
-                    "max_tag_us": 0,
-                    "skew_us": 0,
+                    "phase_spread_us": 0,
                     "reason": "qualification_failed",
                 }
 
@@ -140,9 +173,7 @@ def evaluate_from_frames(frames: list[dict], expected_events: int) -> dict:
         "passed": False,
         "expected_events": expected_events,
         "observed_events": [0] * SENSOR_COUNT,
-        "min_tag_us": 0,
-        "max_tag_us": 0,
-        "skew_us": 0,
+        "phase_spread_us": 0,
         "reason": "incomplete",
     }
 
@@ -164,25 +195,23 @@ def write_qualification_json(report: dict, output_path: str | Path) -> None:
 def _fail(expected_events: int, by_sensor: dict[int, dict], reason: str) -> dict:
     """Build a failure report."""
     observed_events = []
-    tags = []
+    max_deltas = []
     for i in range(SENSOR_COUNT):
         if i in by_sensor:
             observed_events.append(by_sensor[i]["events"])
-            tags.append(by_sensor[i]["tag_us"])
+            max_deltas.append(
+                by_sensor[i].get("max_delta_us", by_sensor[i].get("tag_us", 0))
+            )
         else:
             observed_events.append(0)
 
-    min_tag = min(tags) if tags else 0
-    max_tag = max(tags) if tags else 0
-    skew = max_tag - min_tag
+    phase_spread = (max(max_deltas) - min(max_deltas)) if max_deltas else 0
 
     return {
         "passed": False,
         "expected_events": expected_events,
         "observed_events": observed_events,
-        "min_tag_us": min_tag,
-        "max_tag_us": max_tag,
-        "skew_us": skew,
+        "phase_spread_us": phase_spread,
         "reason": reason,
     }
 
