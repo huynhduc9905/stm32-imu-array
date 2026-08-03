@@ -57,7 +57,9 @@ use embassy_time::{Duration, Ticker};
 
 // ─── USB CDC imports (default transport) ────────────────────────────────────────
 #[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
-use embassy_stm32::usb_otg::{Driver as OtgDriver, Config as OtgConfig, InterruptHandler as OtgIrq};
+use embassy_stm32::usb_otg::{
+    Config as OtgConfig, Driver as OtgDriver, InterruptHandler as OtgIrq,
+};
 #[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
 #[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
@@ -214,7 +216,7 @@ async fn main(spawner: Spawner) {
     {
         usb_config.manufacturer = Some("Tastevn");
         usb_config.product = Some("9-IMU Array Telemetry");
-        usb_config.serial_number = Some("IMU-ARRAY-1");
+        usb_config.serial_number = Some(embassy_stm32::uid::uid_hex());
         usb_config.max_packet_size_0 = 64;
         usb_config.max_power = 100;
     }
@@ -248,7 +250,9 @@ async fn main(spawner: Spawner) {
     let usb_device = builder.build();
 
     #[cfg(not(feature = "uart-telemetry"))]
-    spawner.spawn(usb_device_task(usb_device)).expect("usb_device_task spawn failed");
+    spawner
+        .spawn(usb_device_task(usb_device))
+        .expect("usb_device_task spawn failed");
 
     // Power enable IMU Array and wait for internal regulators to stabilize
     let _en_imu = Output::new(p.PC4, Level::High, Speed::High);
