@@ -296,8 +296,12 @@ def print_qualification_table(verdict: dict) -> None:
     print(f"  {'-' * 50}")
 
     for key, value in verdict["criteria"].items():
-        if key == "sync_state_qualified":
+        # Most criteria are counters that must be zero, but a couple are not:
+        # capture_passed must be true and total_frames must be non-zero.
+        if key in ("sync_state_qualified", "capture_passed"):
             ok = "OK" if value else "FAIL"
+        elif key == "total_frames":
+            ok = "OK" if value > 0 else "FAIL"
         else:
             ok = "OK" if value == 0 else "FAIL"
         print(f"  {key:<30} {str(value):<10} {ok:<8}")

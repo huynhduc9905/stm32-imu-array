@@ -290,3 +290,60 @@ def test_capture_report_rejects_failed_empty_capture():
     )
     assert verdict["passed"] is False
     assert verdict["reason"] == "no_frames"
+
+
+def test_qualification_table_marks_non_zero_criteria_correctly(capsys):
+    """capture_passed and total_frames are not zero-is-good criteria.
+
+    The table previously applied "OK if value == 0" to every row, so a passing
+    capture rendered `capture_passed True -> FAIL` and
+    `total_frames 144007 -> FAIL` even though the overall verdict was PASS.
+    """
+    from host.qualify_phase1 import print_qualification_table
+
+    verdict = {
+        "passed": True,
+        "reason": None,
+        "criteria": {
+            "capture_passed": True,
+            "total_frames": 144007,
+            "sync_state_qualified": True,
+            "sequence_gaps": 0,
+            "crc_errors": 0,
+        },
+        "duration_us": 180_007_500,
+        "valid_samples": 144007,
+        "total_frames": 144007,
+    }
+    print_qualification_table(verdict)
+    out = capsys.readouterr().out
+
+    assert "PHASE 1 QUALIFICATION: PASS" in out
+    for line in out.splitlines():
+        if "capture_passed" in line or "total_frames" in line:
+            assert "FAIL" not in line, f"row wrongly marked FAIL: {line!r}"
+
+
+def test_qualification_table_still_flags_real_failures(capsys):
+    from host.qualify_phase1 import print_qualification_table
+
+    verdict = {
+        "passed": False,
+        "reason": "no_frames",
+        "criteria": {
+            "capture_passed": False,
+            "total_frames": 0,
+            "sync_state_qualified": True,
+            "crc_errors": 3,
+        },
+        "duration_us": 0,
+        "valid_samples": 0,
+        "total_frames": 0,
+    }
+    print_qualification_table(verdict)
+    out = capsys.readouterr().out
+
+    assert "PHASE 1 QUALIFICATION: FAIL" in out
+    for key in ("capture_passed", "total_frames", "crc_errors"):
+        row = next(line for line in out.splitlines() if key in line)
+        assert "FAIL" in row, f"row should be FAIL: {row!r}"
