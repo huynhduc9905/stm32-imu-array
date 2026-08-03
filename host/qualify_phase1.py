@@ -22,10 +22,9 @@ import json
 import sys
 from pathlib import Path
 
+from host.imu_protocol import MAX_FSYNC_DELTA_US
+
 SENSOR_COUNT = 9
-# One ODR period at 800 Hz in microseconds. A valid FSYNC→ODR delta is
-# strictly less than this value.
-ODR_PERIOD_US = 1250
 
 
 def evaluate_qualification(
@@ -81,10 +80,11 @@ def evaluate_qualification(
         if max_delta == 0:
             return _fail(expected_events, by_sensor, f"fsync_not_observed_{i}")
 
-    # Check delta in range: must be strictly less than ODR period (priority 5)
+    # Check delta in range: must not reach the oscillator-tolerance bound
+    # (priority 5). This bound must match the firmware's MAX_FSYNC_DELTA_US.
     for i in range(SENSOR_COUNT):
         max_delta = by_sensor[i].get("max_delta_us", by_sensor[i].get("tag_us", 0))
-        if max_delta >= ODR_PERIOD_US:
+        if max_delta >= MAX_FSYNC_DELTA_US:
             return _fail(expected_events, by_sensor, f"delta_out_of_range_{i}")
 
     # Check delta varying: min != max (priority 6)

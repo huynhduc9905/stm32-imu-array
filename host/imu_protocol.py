@@ -47,6 +47,15 @@ FRAME_LEN = 70
 SYNC_WORD = b"\xAA\x55"
 VERSION = 2
 
+# Upper bound for a valid TMST_FSYNC reading, in microseconds. Must match
+# `sync::MAX_FSYNC_DELTA_US` in the firmware. The reading is the interval to the
+# sensor's next ODR sample, bounded by that sensor's own ODR period. Per TDK
+# DS-000451 the internal oscillator has +/-1% initial tolerance plus +/-1% over
+# temperature (gyro active), so a sensor running 2% slow has a 1250 * 1.02 =
+# 1275 us period. Bounding at the nominal 1250 us wrongly rejected a real
+# 1252 us hardware reading.
+MAX_FSYNC_DELTA_US = 1275
+
 # Pack: 2s sync, B version, B frame_type, I seq, Q timestamp,
 #       B stream_state, B sync_state, B calibration_state, B fault_code,
 #       I sweep_cycles, I event_to_queue_cycles,

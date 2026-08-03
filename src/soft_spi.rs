@@ -205,11 +205,12 @@ impl<'a> SpiTransport for SoftSpiArray<'a> {
     }
 
     fn delay_us(&mut self, us: u32) {
-        // Busy-wait spin loop for embedded context.
-        // At 168 MHz, ~42 cycles per us. This is an approximation.
-        let cycles = us * 42;
-        for _ in 0..cycles {
-            cortex_m::asm::nop();
-        }
+        // Calibrated busy-wait. `cortex_m::asm::delay(n)` blocks for ~n core
+        // cycles; at 168 MHz that is 168 cycles per microsecond. The previous
+        // hand-rolled nop loop assumed a fixed cycles-per-iteration that the
+        // optimizer is free to change, so the calibrated primitive is used to
+        // keep MREG (10 us) and reset (1 ms) delays correct regardless of
+        // codegen.
+        cortex_m::asm::delay(us.saturating_mul(168));
     }
 }

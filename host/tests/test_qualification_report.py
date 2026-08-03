@@ -58,12 +58,25 @@ def test_qualification_rejects_fsync_not_observed():
 
 
 def test_qualification_rejects_delta_out_of_range():
-    """A delta at or beyond one ODR period (1250us) is invalid."""
+    """A delta at or beyond the oscillator-tolerance bound (1275us) is invalid."""
     obs = _healthy_obs(events=100)
-    obs[7]["max_delta_us"] = 1250  # exactly one period → invalid
+    obs[7]["max_delta_us"] = 1275  # at the bound → invalid
     report = evaluate_qualification(expected_events=100, observations=obs)
     assert report["passed"] is False
     assert report["reason"] == "delta_out_of_range_7"
+
+
+def test_hardware_observed_1252us_passes_host_qualification():
+    """Parity with firmware: a sensor ~0.2% slow reported 1252us on hardware.
+
+    The firmware accepts this (MAX_FSYNC_DELTA_US=1275) and it must not be
+    rejected by the host, or a physically valid capture would fail qualification.
+    """
+    obs = _healthy_obs(events=100)
+    obs[0]["min_delta_us"] = 1250
+    obs[0]["max_delta_us"] = 1252
+    report = evaluate_qualification(expected_events=100, observations=obs)
+    assert report["passed"] is True, report.get("reason")
 
 
 def test_qualification_rejects_delta_not_varying():

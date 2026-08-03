@@ -87,16 +87,19 @@ pub struct QualificationReport {
 /// Accumulates FSYNC delta observations from all nine sensors.
 pub struct QualificationAccumulator {
     stats: [Option<FsyncSensorStats>; 9],
-    odr_period_us: u16,
+    max_valid_delta_us: u16,
 }
 
 impl QualificationAccumulator {
-    /// Create an accumulator for the given ODR period in microseconds
-    /// (1250 µs at 800 Hz).
-    pub fn new(odr_period_us: u16) -> Self {
+    /// Create an accumulator with the maximum valid FSYNC delta in microseconds.
+    ///
+    /// This is the sensor's worst-case ODR period, i.e. the nominal period
+    /// widened by the oscillator tolerance (`MAX_FSYNC_DELTA_US`, 1275 µs at
+    /// 800 Hz), not the nominal 1250 µs period.
+    pub fn new(max_valid_delta_us: u16) -> Self {
         Self {
             stats: [None; 9],
-            odr_period_us,
+            max_valid_delta_us,
         }
     }
 
@@ -158,11 +161,11 @@ impl QualificationAccumulator {
             }
 
             // A FSYNC→next-ODR interval is strictly inside one ODR period.
-            if s.max_delta_us >= self.odr_period_us {
+            if s.max_delta_us >= self.max_valid_delta_us {
                 return Err(QualificationError::DeltaOutOfRange {
                     sensor: i,
                     observed_us: s.max_delta_us,
-                    limit_us: self.odr_period_us,
+                    limit_us: self.max_valid_delta_us,
                 });
             }
 
