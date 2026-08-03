@@ -28,10 +28,10 @@ use stm32f4_imu_array::qualification::QualificationAccumulator;
 use stm32f4_imu_array::sync::{
     evaluate_accumulator, streaming_allowed, sync_state_after_qualification,
     QualificationController, QualificationOutcome, SyncGenerator, MAX_FSYNC_DELTA_US,
-    QUALIFICATION_EVENTS,
+    ODR_PERIOD_US, QUALIFICATION_EVENTS,
 };
 #[cfg(target_arch = "arm")]
-use stm32f4_imu_array::timing::{elapsed_cycles, TimingBudget};
+use stm32f4_imu_array::timing::{elapsed_cycles, PeriodMonitor, TimingBudget};
 
 #[cfg(target_arch = "arm")]
 use defmt::*;
@@ -374,6 +374,7 @@ async fn acquisition_task(
     let mut samples = [RawImuSample::default(); 9];
     let mut ticker = Ticker::every(Duration::from_hz(800));
     let mut watchdog_started = false;
+    let mut period_monitor = PeriodMonitor::new(ODR_PERIOD_US as u64);
 
     // If a watchdog reset was detected at boot, emit a Fault frame immediately
     if iwdg_reset_at_boot {
@@ -437,6 +438,33 @@ async fn acquisition_task(
 
         let event_start = dwt_cyccnt();
         let event_ts = embassy_time::Instant::now().as_micros();
+
+        // ─── Skipped-period detection ──────────────────────────────────────────
+        // The Ticker absorbs a missed deadline by firing back-to-back, so a
+        // scheduling stall would otherwise drop periods silently while every
+        // per-sample budget still passed. Dropping periods is fail-closed.
+        if let Err(gap_us) = period_monitor.observe(event_ts) {
+            error!("Acquisition period skipped: {} us gap", gap_us);
+            health.on_fault(FaultCode::Deadline);
+            let snap = health.snapshot();
+            let fault_frame = TelemetryFrame {
+                frame_type: FrameType::Fault,
+                sequence: seq,
+                event_timestamp_us: event_ts,
+                stream_state: snap.state,
+                sync_state,
+                calibration_state: CalibrationState::UncalibratedTimingRelease,
+                fault: snap.latched_fault,
+                timing: TimingMetrics::default(),
+                counters: snap.counters,
+                accel_mps2: [0.0; 3],
+                gyro_rps: [0.0; 3],
+            };
+            let _ = sender.try_send(fault_frame);
+            seq = seq.wrapping_add(1);
+            // No watchdog feed — will reset.
+            continue;
+        }
 
         // ─── Batch-read all 9 IMUs ─────────────────────────────────────────────
         let sweep_start = dwt_cyccnt();
