@@ -84,8 +84,6 @@ pub enum ImuError {
     ResetTimeout,
     /// FSYNC observation was absent (zero timestamp, no event).
     FsyncAbsent,
-    /// FSYNC observation is stale — same tag as the previously observed value.
-    FsyncStale { tag: u16 },
 }
 
 /// Report of a successful IMU configuration.
