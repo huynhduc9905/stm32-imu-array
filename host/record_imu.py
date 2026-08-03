@@ -7,6 +7,7 @@ Writes: capture.bin, frames.csv, metadata.json, report.json
 
 import argparse
 import csv
+import glob
 import json
 import os
 import select
@@ -278,6 +279,38 @@ def frames_to_csv(frames: list[dict], output_path: Path) -> None:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# CDC port auto-detection
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def find_cdc_port(sysfs_root: str = "/sys/class/tty") -> str | None:
+    """Return /dev/ttyACMx whose USB parent has VID:PID 0483:5740, else None."""
+    for tty_path in sorted(glob.glob(os.path.join(sysfs_root, "ttyACM*"))):
+        name = os.path.basename(tty_path)
+        dev = os.path.join(tty_path, "device")
+        if not os.path.exists(dev):
+            continue
+        # Resolve the device symlink and walk up to find the USB device node
+        cur = os.path.realpath(dev)
+        for _ in range(6):
+            vid_path = os.path.join(cur, "idVendor")
+            pid_path = os.path.join(cur, "idProduct")
+            if os.path.isfile(vid_path) and os.path.isfile(pid_path):
+                with open(vid_path) as f:
+                    vid = f.read().strip()
+                with open(pid_path) as f:
+                    pid = f.read().strip()
+                if vid == "0483" and pid == "5740":
+                    return f"/dev/{name}"
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+    return None
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # CLI (serial capture — actual capture deferred to Task 8)
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -405,7 +438,12 @@ def main() -> None:
         prog="record_imu",
         description="Loss-accounting serial capture for STM32 IMU array Phase 1 validation.",
     )
-    parser.add_argument("port", help="Serial port path (e.g., /dev/ttyUSB0)")
+    parser.add_argument(
+        "port",
+        nargs="?",
+        default=None,
+        help="Serial port path (e.g., /dev/ttyACM0). Auto-detected if omitted.",
+    )
     parser.add_argument("output_dir", help="Output directory for capture artifacts")
     parser.add_argument(
         "--duration-seconds",
@@ -421,7 +459,21 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    record_capture(args.port, Path(args.output_dir), args.duration_seconds)
+
+    port = args.port
+    if port is None:
+        port = find_cdc_port()
+        if port is None:
+            print(
+                "Error: No STM32 CDC device (VID:PID 0483:5740) found.\n"
+                "Connect the board or specify the port explicitly:\n"
+                "  python -m host.record_imu /dev/ttyACM0 OUTPUT_DIR --duration-seconds N",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(f"Auto-detected CDC port: {port}", file=sys.stderr)
+
+    record_capture(port, Path(args.output_dir), args.duration_seconds)
 
 
 if __name__ == "__main__":

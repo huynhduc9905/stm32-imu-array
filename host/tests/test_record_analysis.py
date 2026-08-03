@@ -385,3 +385,69 @@ def test_clean_aligned_stream_has_no_resynchronizations():
     assert len(frames) == 6
     assert report["resynchronizations"] == 0
     assert report["crc_errors"] == 0
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# CDC port auto-detection (Task 6)
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_find_cdc_port_matches_vid_pid(tmp_path):
+    """find_cdc_port returns /dev/ttyACMx when VID:PID matches 0483:5740."""
+    from host.record_imu import find_cdc_port
+
+    # Create fake sysfs structure:
+    # tmp_path/ttyACM0/device -> usbdev (which has idVendor and idProduct)
+    tty = tmp_path / "ttyACM0"
+    tty.mkdir()
+    usbdev = tmp_path / "usbdev"
+    usbdev.mkdir()
+    (usbdev / "idVendor").write_text("0483\n")
+    (usbdev / "idProduct").write_text("5740\n")
+    # device symlink points to usbdev (simulates the resolved device path)
+    (tty / "device").symlink_to(usbdev, target_is_directory=True)
+
+    assert find_cdc_port(sysfs_root=str(tmp_path)) == "/dev/ttyACM0"
+
+
+def test_find_cdc_port_no_match_returns_none(tmp_path):
+    """find_cdc_port returns None when no ttyACM device matches."""
+    from host.record_imu import find_cdc_port
+
+    # Create a ttyACM with wrong VID
+    tty = tmp_path / "ttyACM0"
+    tty.mkdir()
+    usbdev = tmp_path / "usbdev"
+    usbdev.mkdir()
+    (usbdev / "idVendor").write_text("1234\n")
+    (usbdev / "idProduct").write_text("5678\n")
+    (tty / "device").symlink_to(usbdev, target_is_directory=True)
+
+    assert find_cdc_port(sysfs_root=str(tmp_path)) is None
+
+
+def test_find_cdc_port_empty_sysfs_returns_none(tmp_path):
+    """find_cdc_port returns None when no ttyACM entries exist."""
+    from host.record_imu import find_cdc_port
+
+    assert find_cdc_port(sysfs_root=str(tmp_path)) is None
+
+
+def test_find_cdc_port_walks_up_to_find_vid_pid(tmp_path):
+    """find_cdc_port walks up parent dirs to find idVendor/idProduct."""
+    from host.record_imu import find_cdc_port
+
+    # Simulate real sysfs: device resolves to interface dir, VID/PID on parent
+    # tmp_path/devices/usb1/1-2/1-2:1.0  <- interface (device resolves here)
+    # tmp_path/devices/usb1/1-2/           <- USB device (has idVendor/idProduct)
+    usb_device = tmp_path / "devices" / "usb1" / "1-2"
+    usb_interface = usb_device / "1-2:1.0"
+    usb_interface.mkdir(parents=True)
+    (usb_device / "idVendor").write_text("0483\n")
+    (usb_device / "idProduct").write_text("5740\n")
+
+    tty = tmp_path / "ttyACM0"
+    tty.mkdir()
+    (tty / "device").symlink_to(usb_interface, target_is_directory=True)
+
+    assert find_cdc_port(sysfs_root=str(tmp_path)) == "/dev/ttyACM0"
