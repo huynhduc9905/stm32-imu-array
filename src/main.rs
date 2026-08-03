@@ -200,6 +200,40 @@ async fn main(spawner: Spawner) {
     // time (it tracks initialization with an AtomicBool that survives the
     // reset). Plain [u8] buffers are always valid to re-hand to the USB stack.
     // CdcState is wrapped in MaybeUninit and written fresh each boot.
+    //
+    // Force a USB disconnect/reconnect by briefly driving PA12 (DP) low.
+    // probe-rs `--reset` only resets the CPU core; the USB peripheral hardware
+    // keeps its D+ pull-up active, so the host never sees a disconnect.
+    // Without this, `wait_connection()` never fires because the host never
+    // re-sends SET_CONFIGURATION to the new firmware's USB stack.
+    #[cfg(not(feature = "uart-telemetry"))]
+    {
+        unsafe {
+            // GPIOA: base = 0x4002_0000
+            // MODER [25:24] for PA12: set to output (01)
+            // ODR bit 12: drive low
+            // BSRR bit 28 (= 16+12): drive high to release
+            let gpioa_moder = 0x4002_0000u32 as *mut u32;
+            let gpioa_bsrr = 0x4002_0018u32 as *mut u32;
+            // Enable GPIOA clock just in case (RCC_AHB1ENR, bit 0)
+            let rcc_ahb1enr = 0x4002_3830u32 as *mut u32;
+            core::ptr::write_volatile(rcc_ahb1enr, core::ptr::read_volatile(rcc_ahb1enr) | 1);
+            // Set PA12 to output
+            let moder = core::ptr::read_volatile(gpioa_moder);
+            core::ptr::write_volatile(gpioa_moder, (moder & !(3 << 24)) | (1 << 24));
+            // Drive PA12 low (BRR bit 12 = BSRR bit 28)
+            core::ptr::write_volatile(gpioa_bsrr, 1 << 28);
+        }
+        embassy_time::Timer::after(embassy_time::Duration::from_millis(200)).await;
+        unsafe {
+            // Restore PA12 to input/AF mode (00) so the USB OTG driver can
+            // reconfigure it as USB_OTG_FS_DP
+            let gpioa_moder = 0x4002_0000u32 as *mut u32;
+            let moder = core::ptr::read_volatile(gpioa_moder);
+            core::ptr::write_volatile(gpioa_moder, moder & !(3 << 24));
+        }
+        embassy_time::Timer::after(embassy_time::Duration::from_millis(50)).await;
+    }
     #[cfg(not(feature = "uart-telemetry"))]
     static mut USB_EP_OUT_BUF: [u8; 256] = [0u8; 256];
     #[cfg(not(feature = "uart-telemetry"))]
