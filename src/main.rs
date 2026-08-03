@@ -801,33 +801,44 @@ async fn usb_telemetry_task(mut class: CdcAcmClass<'static, UsbDriver>) {
     let mut policy = UsbLinkPolicy::new();
 
     loop {
-        let frame = receiver.receive().await;
-        serialize_v2(&frame, &mut tx_buf);
+        // Wait for the host to open the port (assert DTR via SET_CONTROL_LINE_STATE).
+        // This is more reliable than polling class.dtr() which requires the
+        // usb_device_task to have already processed the control request.
+        class.wait_connection().await;
+        // Host connected — transition policy to Streaming.
+        let _ = policy.next_action(true);
 
-        if let FrameAction::Discard = policy.next_action(class.dtr()) {
-            continue; // no host reading yet — drop, no fault
-        }
+        loop {
+            let frame = receiver.receive().await;
+            serialize_v2(&frame, &mut tx_buf);
 
-        let mut outcome = WriteOutcome::Ok;
-        for chunk in frame_chunks(&tx_buf) {
-            match with_timeout(Duration::from_millis(50), class.write_packet(chunk)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => {
-                    outcome = WriteOutcome::Disconnected;
-                    break;
-                }
-                Err(_) => {
-                    outcome = WriteOutcome::Timeout;
-                    break;
+            // Re-check DTR every frame (handles mid-stream disconnect).
+            if let FrameAction::Discard = policy.next_action(class.dtr()) {
+                break; // Host disconnected — go back to wait_connection()
+            }
+
+            let mut outcome = WriteOutcome::Ok;
+            for chunk in frame_chunks(&tx_buf) {
+                match with_timeout(Duration::from_millis(50), class.write_packet(chunk)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => {
+                        outcome = WriteOutcome::Disconnected;
+                        break;
+                    }
+                    Err(_) => {
+                        outcome = WriteOutcome::Timeout;
+                        break;
+                    }
                 }
             }
-        }
 
-        if policy.on_write(outcome).is_some() {
-            UART_FAULT_FLAG.signal(); // acquisition maps to TELEMETRY_FAULT (= Usb)
-            defmt::error!("USB telemetry stall — fault signaled to acquisition");
-        }
-    }
+            if policy.on_write(outcome).is_some() {
+                UART_FAULT_FLAG.signal(); // acquisition maps to TELEMETRY_FAULT (= Usb)
+                defmt::error!("USB telemetry stall — fault signaled to acquisition");
+                break; // Exit the inner stream loop; outer loop will wait_connection() again
+            }
+        } // end inner streaming loop
+    } // end outer connection loop
 }
 
 #[cfg(not(target_arch = "arm"))]
