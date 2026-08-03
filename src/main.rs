@@ -280,10 +280,46 @@ async fn main(spawner: Spawner) {
 
     let sync_state = sync_state_after_qualification(&outcome);
     info!("Qualification complete: sync_state={}", sync_state as u8);
+    match &outcome {
+        QualificationOutcome::Passed { phase_spread_us } => info!(
+            "Qualification PASSED — all 9 sensors live; phase spread {} us (informational)",
+            phase_spread_us
+        ),
+        QualificationOutcome::Failed { reason, .. } => {
+            use stm32f4_imu_array::sync::QualificationFailReason as R;
+            match reason {
+                R::MissingSensor(s) => error!("Qual FAIL — sensor #{} never reported", s),
+                R::SampleCountMismatch { sensor } => {
+                    error!("Qual FAIL — sample count mismatch on #{}", sensor)
+                }
+                R::FsyncNotObserved { sensor } => error!(
+                    "Qual FAIL — sensor #{} never captured FSYNC (line not reaching it)",
+                    sensor
+                ),
+                R::DeltaOutOfRange {
+                    sensor,
+                    observed_us,
+                } => error!(
+                    "Qual FAIL — sensor #{} delta {} us >= one ODR period",
+                    sensor, observed_us
+                ),
+                R::DeltaNotVarying {
+                    sensor,
+                    stuck_at_us,
+                } => error!(
+                    "Qual FAIL — sensor #{} delta frozen at {} us (register not refreshing)",
+                    sensor, stuck_at_us
+                ),
+                R::SensorReadError { sensor } => {
+                    error!("Qual FAIL — sensor read error on #{}", sensor)
+                }
+            }
+        }
+    }
 
     // ─── Phase 5: Gate streaming on qualification result ───────────────────────
     if !streaming_allowed(&outcome) {
-        error!("Qualification FAILED — entering Fault state, no streaming");
+        error!("Entering Fault state, no streaming");
         // Qualification failure → emit V2 Fault frame, then fail-closed halt
         let fault_frame = build_early_fault_frame(FaultCode::Sync);
         let mut tx_buf = [0u8; FRAME_LEN];
