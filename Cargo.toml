@@ -37,10 +37,15 @@ defmt = "0.3.5"
 defmt-rtt = { version = "0.4.0", features = ["disable-blocking-mode"] }
 panic-probe = { version = "0.3.1", features = ["print-defmt"] }
 micromath = "2.1.0"
+embassy-usb = { version = "0.1.0", features = ["defmt"] }
+static_cell = "2"
+embassy-futures = "0.1.1"
 
 [features]
 default = []
 diagnostic-unsynced = []
+# When set, telemetry streams over USART1/CP2102 instead of USB CDC (bring-up fallback).
+uart-telemetry = []
 
 [profile.release]
 opt-level = "s"
