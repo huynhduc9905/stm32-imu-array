@@ -377,22 +377,50 @@ def record_capture(port: str, output_dir: Path, duration_seconds: float) -> None
 
 
 def _read_serial_bounded(port: str, duration_seconds: float) -> bytes:
-    """Collect raw UART bytes for no longer than ``duration_seconds``.
+    """Collect raw bytes for no longer than ``duration_seconds``.
 
-    The descriptor is opened nonblocking and polled with ``select`` so a silent
-    target cannot extend the requested capture window.  Bytes are returned
-    unchanged; callers persist them before any protocol parsing.
+    The descriptor is opened read-write (needed to assert DTR on CDC-ACM ports),
+    nonblocking, and polled with ``select`` so a silent target cannot extend the
+    requested capture window.  DTR is asserted immediately after open so that
+    USB CDC firmware starts streaming (the firmware usb_telemetry_task checks
+    class.dtr() and discards frames until the host signals it is ready to read).
+    Bytes are returned unchanged; callers persist them before any protocol
+    parsing.
     """
     if duration_seconds <= 0:
         raise ValueError("duration_seconds must be positive")
 
-    flags = os.O_RDONLY | os.O_NONBLOCK
+    import fcntl
+    import struct
+    import termios
+
+    TIOCMBIS = 0x5416  # set modem bits
+    TIOCM_DTR = 0x002
+
+    flags = os.O_RDWR | os.O_NONBLOCK
     if hasattr(os, "O_NOCTTY"):
         flags |= os.O_NOCTTY
     fd = os.open(port, flags)
-    chunks: list[bytes] = []
-    deadline = time.monotonic() + duration_seconds
     try:
+        # Put the port in raw mode so the termios line discipline does not
+        # buffer or mangle bytes.
+        try:
+            termios.cfmakeraw(termios.tcgetattr(fd))  # type: ignore[attr-defined]
+            new_attrs = termios.tcgetattr(fd)
+            termios.cfmakeraw(new_attrs)  # type: ignore[attr-defined]
+            termios.tcsetattr(fd, termios.TCSANOW, new_attrs)
+        except (termios.error, AttributeError, OSError):
+            pass  # not a real tty (e.g. plain file in tests) — skip
+
+        # Assert DTR so the firmware CDC state machine transitions from
+        # DISCARDING to STREAMING.
+        try:
+            fcntl.ioctl(fd, TIOCMBIS, struct.pack("I", TIOCM_DTR))
+        except OSError:
+            pass  # not a CDC port (plain file in tests) — skip
+
+        chunks: list[bytes] = []
+        deadline = time.monotonic() + duration_seconds
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

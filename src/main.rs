@@ -60,17 +60,14 @@ use embassy_time::{Duration, Ticker};
 use embassy_stm32::usb_otg::{
     Config as OtgConfig, Driver as OtgDriver, InterruptHandler as OtgIrq,
 };
-#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
-#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
-use embassy_usb::{Builder, Config as UsbConfig, UsbDevice};
-#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
-use static_cell::StaticCell;
-
 #[cfg(target_arch = "arm")]
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 #[cfg(target_arch = "arm")]
 use embassy_sync::channel::Channel;
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+use embassy_usb::{Builder, Config as UsbConfig, UsbDevice};
 
 #[cfg(target_arch = "arm")]
 use crate::fusion::ArrayFusionEngine;
@@ -197,57 +194,68 @@ async fn main(spawner: Spawner) {
     // ─── Early USB CDC Init (default transport) ─────────────────────────────────
     // USB must be available BEFORE IMU init so that any early failure can emit
     // a V2 Fault frame to the host before entering the fail-closed halt loop.
+    //
+    // Static mut byte arrays are used instead of StaticCell because a watchdog
+    // reset preserves RAM, and StaticCell::init() panics if called a second
+    // time (it tracks initialization with an AtomicBool that survives the
+    // reset). Plain [u8] buffers are always valid to re-hand to the USB stack.
+    // CdcState is wrapped in MaybeUninit and written fresh each boot.
     #[cfg(not(feature = "uart-telemetry"))]
-    static EP_OUT_BUF: StaticCell<[u8; 256]> = StaticCell::new();
+    static mut USB_EP_OUT_BUF: [u8; 256] = [0u8; 256];
     #[cfg(not(feature = "uart-telemetry"))]
-    let ep_out_buf = EP_OUT_BUF.init([0u8; 256]);
+    static mut USB_DEVICE_DESC: [u8; 256] = [0u8; 256];
     #[cfg(not(feature = "uart-telemetry"))]
-    let mut otg_config = OtgConfig::default();
+    static mut USB_CONFIG_DESC: [u8; 256] = [0u8; 256];
     #[cfg(not(feature = "uart-telemetry"))]
-    {
+    static mut USB_BOS_DESC: [u8; 256] = [0u8; 256];
+    #[cfg(not(feature = "uart-telemetry"))]
+    static mut USB_MSOS_DESC: [u8; 256] = [0u8; 256];
+    #[cfg(not(feature = "uart-telemetry"))]
+    static mut USB_CONTROL_BUF: [u8; 64] = [0u8; 64];
+    #[cfg(not(feature = "uart-telemetry"))]
+    static mut USB_CDC_STATE: core::mem::MaybeUninit<CdcState> = core::mem::MaybeUninit::uninit();
+
+    #[cfg(not(feature = "uart-telemetry"))]
+    let (mut class, usb_device) = {
+        let mut otg_config = OtgConfig::default();
         otg_config.vbus_detection = false;
-    }
-    #[cfg(not(feature = "uart-telemetry"))]
-    let driver = OtgDriver::new_fs(p.USB_OTG_FS, Irqs, p.PA12, p.PA11, ep_out_buf, otg_config);
 
-    #[cfg(not(feature = "uart-telemetry"))]
-    let mut usb_config = UsbConfig::new(0x0483, 0x5740);
-    #[cfg(not(feature = "uart-telemetry"))]
-    {
-        usb_config.manufacturer = Some("Tastevn");
-        usb_config.product = Some("9-IMU Array Telemetry");
-        usb_config.serial_number = Some(embassy_stm32::uid::uid_hex());
-        usb_config.max_packet_size_0 = 64;
-        usb_config.max_power = 100;
-    }
+        // SAFETY: single-core; called once per boot before any tasks are spawned.
+        // All mutable references are handed to the embassy-usb stack which holds
+        // them for the program lifetime. No other code accesses these statics.
+        #[allow(static_mut_refs)]
+        unsafe {
+            let driver = OtgDriver::new_fs(
+                p.USB_OTG_FS,
+                Irqs,
+                p.PA12,
+                p.PA11,
+                &mut USB_EP_OUT_BUF,
+                otg_config,
+            );
+            let mut usb_config = UsbConfig::new(0x0483, 0x5740);
+            usb_config.manufacturer = Some("Tastevn");
+            usb_config.product = Some("9-IMU Array Telemetry");
+            usb_config.serial_number = Some(embassy_stm32::uid::uid_hex());
+            usb_config.max_packet_size_0 = 64;
+            usb_config.max_power = 100;
 
-    #[cfg(not(feature = "uart-telemetry"))]
-    static DEVICE_DESC: StaticCell<[u8; 256]> = StaticCell::new();
-    #[cfg(not(feature = "uart-telemetry"))]
-    static CONFIG_DESC: StaticCell<[u8; 256]> = StaticCell::new();
-    #[cfg(not(feature = "uart-telemetry"))]
-    static BOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
-    #[cfg(not(feature = "uart-telemetry"))]
-    static MSOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
-    #[cfg(not(feature = "uart-telemetry"))]
-    static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
-    #[cfg(not(feature = "uart-telemetry"))]
-    static CDC_STATE: StaticCell<CdcState> = StaticCell::new();
-
-    #[cfg(not(feature = "uart-telemetry"))]
-    let mut builder = Builder::new(
-        driver,
-        usb_config,
-        DEVICE_DESC.init([0; 256]),
-        CONFIG_DESC.init([0; 256]),
-        BOS_DESC.init([0; 256]),
-        MSOS_DESC.init([0; 256]),
-        CONTROL_BUF.init([0; 64]),
-    );
-    #[cfg(not(feature = "uart-telemetry"))]
-    let mut class = CdcAcmClass::new(&mut builder, CDC_STATE.init(CdcState::new()), 64);
-    #[cfg(not(feature = "uart-telemetry"))]
-    let usb_device = builder.build();
+            let mut builder = Builder::new(
+                driver,
+                usb_config,
+                &mut USB_DEVICE_DESC,
+                &mut USB_CONFIG_DESC,
+                &mut USB_BOS_DESC,
+                &mut USB_MSOS_DESC,
+                &mut USB_CONTROL_BUF,
+            );
+            // Write a fresh CdcState into the MaybeUninit slot each boot.
+            USB_CDC_STATE.write(CdcState::new());
+            let class = CdcAcmClass::new(&mut builder, USB_CDC_STATE.assume_init_mut(), 64);
+            let usb_device = builder.build();
+            (class, usb_device)
+        }
+    };
 
     #[cfg(not(feature = "uart-telemetry"))]
     spawner
