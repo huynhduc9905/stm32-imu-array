@@ -43,3 +43,7 @@ def test_rust_python_parity(sample_frame):
     # Python encode must produce the exact same bytes
     python_bytes = encode_frame(sample_frame)
     assert python_bytes == rust_bytes
+
+
+def test_faultcode_usb_value():
+    assert FaultCode.USB == 9

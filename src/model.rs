@@ -28,6 +28,7 @@ pub enum FaultCode {
     QueueOverflow = 6,
     Uart = 7,
     Watchdog = 8,
+    Usb = 9,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

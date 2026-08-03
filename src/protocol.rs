@@ -120,6 +120,7 @@ pub fn decode_v2(buf: &[u8; FRAME_LEN]) -> Result<TelemetryFrame, ProtocolError>
         6 => FaultCode::QueueOverflow,
         7 => FaultCode::Uart,
         8 => FaultCode::Watchdog,
+        9 => FaultCode::Usb,
         v => return Err(ProtocolError::BadEnumByte("fault_code", v)),
     };
 

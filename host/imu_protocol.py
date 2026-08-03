@@ -41,6 +41,7 @@ class FaultCode(IntEnum):
     QUEUE_OVERFLOW = 6
     UART = 7
     WATCHDOG = 8
+    USB = 9
 
 
 FRAME_LEN = 70

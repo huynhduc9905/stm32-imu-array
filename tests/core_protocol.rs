@@ -106,3 +106,14 @@ fn v2_rejects_bad_enum_byte() {
         Err(stm32f4_imu_array::protocol::ProtocolError::BadEnumByte(..))
     ));
 }
+
+#[test]
+fn fault_code_usb_round_trips() {
+    let mut frame = sample();
+    frame.frame_type = FrameType::Fault;
+    frame.fault = FaultCode::Usb;
+    let mut buf = [0u8; FRAME_LEN];
+    serialize_v2(&frame, &mut buf);
+    let decoded = decode_v2(&buf).expect("decode");
+    assert_eq!(decoded.fault, FaultCode::Usb);
+}
