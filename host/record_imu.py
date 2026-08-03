@@ -439,10 +439,9 @@ def main() -> None:
         description="Loss-accounting serial capture for STM32 IMU array Phase 1 validation.",
     )
     parser.add_argument(
-        "port",
-        nargs="?",
+        "--port",
         default=None,
-        help="Serial port path (e.g., /dev/ttyACM0). Auto-detected if omitted.",
+        help="Serial port path (e.g., /dev/ttyACM0). Auto-detected by VID:PID if omitted.",
     )
     parser.add_argument("output_dir", help="Output directory for capture artifacts")
     parser.add_argument(
