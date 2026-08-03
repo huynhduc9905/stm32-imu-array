@@ -33,15 +33,23 @@ pub const PULSE_WIDTH_US: u32 = TIM14_PULSE_TICKS * 1_000_000 / APB1_TIMER_CLK_H
 /// 10-minute qualification at 800 Hz: 10 * 60 * 800 = 480_000 events.
 pub const QUALIFICATION_EVENTS: u64 = 480_000;
 
-/// One ODR period in microseconds at the 800 Hz sampling rate.
-///
-/// A valid `TMST_FSYNC` reading is the interval from the FSYNC rising edge to
-/// the sensor's next ODR sample, so it is strictly less than one ODR period.
-/// This bound replaces the earlier cross-sensor skew limit, which was not
-/// physically achievable: ICM-42670-P has no CLKIN pin, so each sensor's ODR
-/// runs on its own oscillator (±1% initial tolerance with the gyro active) and
-/// the per-sensor FSYNC phases are uncorrelated and continuously drifting.
+/// One nominal ODR period in microseconds at the 800 Hz sampling rate.
 pub const ODR_PERIOD_US: u16 = 1_250;
+
+/// Upper bound for a valid `TMST_FSYNC` reading, in microseconds.
+///
+/// The reading is the interval from the FSYNC rising edge to the sensor's
+/// **next ODR sample**, so it is bounded by that sensor's own ODR period, not
+/// by the FSYNC period. The STM32 generates FSYNC at an accurate 800 Hz, but
+/// each ICM-42670-P derives its ODR from its own internal oscillator, and per
+/// DS-000451 (A.C. characteristics, "Internal Clock Source") that oscillator
+/// has ±1% initial tolerance at 25 °C plus ±1% variation over −40..+85 °C with
+/// the gyro active. A sensor clocking up to 2% slow therefore has a period of
+/// 1250 × 1.02 = 1275 µs, and a delta just under that is perfectly valid.
+///
+/// Using the nominal 1250 µs here instead rejected real hardware: sensor #0
+/// reported 1252 µs, which is a sensor running only ~0.2% slow.
+pub const MAX_FSYNC_DELTA_US: u16 = 1_275;
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Compile-time assertions

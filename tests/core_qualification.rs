@@ -214,3 +214,63 @@ fn report_exposes_per_sensor_bounds_for_host_alignment() {
         assert_eq!(report.stats[s].max_delta_us, 702);
     }
 }
+
+/// Regression guard from hardware: sensor #0 reported 1252 µs, a sensor running
+/// only ~0.2% slow. Bounding at the nominal 1250 µs ODR period wrongly rejected
+/// it. The bound must be the maximum ODR period allowed by the oscillator
+/// tolerance in DS-000451, not the nominal FSYNC period.
+#[test]
+fn real_hardware_delta_just_over_nominal_period_qualifies() {
+    use stm32f4_imu_array::sync::{MAX_FSYNC_DELTA_US, ODR_PERIOD_US};
+    assert!(
+        MAX_FSYNC_DELTA_US > ODR_PERIOD_US,
+        "the valid-delta bound must exceed the nominal ODR period"
+    );
+
+    let mut acc = QualificationAccumulator::new(MAX_FSYNC_DELTA_US);
+    for tick in 0..4u64 {
+        for sensor in 0..9u8 {
+            // Sensor 0 sits just above the nominal period, as observed on hardware.
+            let delta = if sensor == 0 {
+                1250 + tick as u16 // 1250..1253, includes the real 1252
+            } else {
+                300 + tick as u16
+            };
+            acc.record(sensor, delta).unwrap();
+        }
+    }
+    let report = acc
+        .finish(4)
+        .expect("a sensor ~0.2% slow must still qualify");
+    assert_eq!(report.stats[0].max_delta_us, 1253);
+}
+
+/// A delta beyond the oscillator-tolerance envelope is still rejected, so the
+/// relaxed bound does not disable the sanity check.
+#[test]
+fn delta_beyond_oscillator_tolerance_is_still_rejected() {
+    use stm32f4_imu_array::sync::MAX_FSYNC_DELTA_US;
+    let mut acc = QualificationAccumulator::new(MAX_FSYNC_DELTA_US);
+    for tick in 0..3u64 {
+        for sensor in 0..9u8 {
+            let delta = if sensor == 5 && tick == 2 {
+                1400 // far beyond any legitimate ODR period
+            } else {
+                400 + tick as u16
+            };
+            acc.record(sensor, delta).unwrap();
+        }
+    }
+    match acc.finish(3) {
+        Err(QualificationError::DeltaOutOfRange {
+            sensor,
+            observed_us,
+            limit_us,
+        }) => {
+            assert_eq!(sensor, 5);
+            assert_eq!(observed_us, 1400);
+            assert_eq!(limit_us, MAX_FSYNC_DELTA_US);
+        }
+        other => panic!("expected DeltaOutOfRange, got {other:?}"),
+    }
+}

@@ -27,7 +27,7 @@ use stm32f4_imu_array::qualification::QualificationAccumulator;
 #[cfg(target_arch = "arm")]
 use stm32f4_imu_array::sync::{
     evaluate_accumulator, streaming_allowed, sync_state_after_qualification,
-    QualificationController, QualificationOutcome, SyncGenerator, ODR_PERIOD_US,
+    QualificationController, QualificationOutcome, SyncGenerator, MAX_FSYNC_DELTA_US,
     QUALIFICATION_EVENTS,
 };
 #[cfg(target_arch = "arm")]
@@ -237,7 +237,7 @@ async fn main(spawner: Spawner) {
     // ─── Phase 3: Qualification — collect QUALIFICATION_EVENTS observations ────
     let mut qual_ctrl = QualificationController::new(QUALIFICATION_EVENTS);
     let mut qual_ticker = Ticker::every(Duration::from_hz(800));
-    let mut acc = QualificationAccumulator::new(ODR_PERIOD_US);
+    let mut acc = QualificationAccumulator::new(MAX_FSYNC_DELTA_US);
 
     info!(
         "Starting sync qualification: {} events",
