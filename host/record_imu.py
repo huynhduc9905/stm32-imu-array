@@ -405,7 +405,6 @@ def _read_serial_bounded(port: str, duration_seconds: float) -> bytes:
         # Put the port in raw mode so the termios line discipline does not
         # buffer or mangle bytes.
         try:
-            termios.cfmakeraw(termios.tcgetattr(fd))  # type: ignore[attr-defined]
             new_attrs = termios.tcgetattr(fd)
             termios.cfmakeraw(new_attrs)  # type: ignore[attr-defined]
             termios.tcsetattr(fd, termios.TCSANOW, new_attrs)

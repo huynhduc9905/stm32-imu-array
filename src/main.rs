@@ -816,42 +816,43 @@ async fn cdc_write_best_effort(class: &mut CdcAcmClass<'static, UsbDriver>, buf:
 #[embassy_executor::task]
 async fn usb_telemetry_task(mut class: CdcAcmClass<'static, UsbDriver>) {
     use embassy_time::{with_timeout, Duration};
-    use stm32f4_imu_array::telemetry_link::frame_chunks;
+    use stm32f4_imu_array::telemetry_link::{
+        frame_chunks, FrameAction, UsbLinkPolicy, WriteOutcome,
+    };
 
     let receiver = TELEMETRY_CHANNEL.receiver();
     let mut tx_buf = [0u8; FRAME_LEN];
+    let mut policy = UsbLinkPolicy::new();
 
     loop {
         let frame = receiver.receive().await;
         serialize_v2(&frame, &mut tx_buf);
 
-        // If the host has not opened the port (DTR false), discard the frame so
-        // the channel stays drained and QueueOverflow can't trigger a fault.
-        // This is the "discard-until-connected" contract from the design spec.
-        if !class.dtr() {
+        // Discard-until-connected: poll dtr() each frame so the channel stays
+        // drained and QueueOverflow never fires during no-host windows.
+        if let FrameAction::Discard = policy.next_action(class.dtr()) {
             continue;
         }
 
         // Host has the port open — stream the frame.
-        let mut stalled = false;
+        let mut write_outcome = WriteOutcome::Ok;
         for chunk in frame_chunks(&tx_buf) {
             match with_timeout(Duration::from_millis(50), class.write_packet(chunk)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => {
-                    // Endpoint disabled (port closed / USB reset). Benign: go
-                    // back to polling dtr() on the next frame.
+                    // Endpoint disabled (port closed / USB reset). Benign.
+                    write_outcome = WriteOutcome::Disconnected;
                     break;
                 }
                 Err(_) => {
-                    // write_packet timed out while endpoint still enabled.
-                    // Host has the port open but stopped draining → stall fault.
-                    stalled = true;
+                    // write_packet timed out while port is open → stall fault.
+                    write_outcome = WriteOutcome::Timeout;
                     break;
                 }
             }
         }
 
-        if stalled {
+        if policy.on_write(write_outcome).is_some() {
             UART_FAULT_FLAG.signal(); // maps to TELEMETRY_FAULT (FaultCode::Usb)
             defmt::error!("USB telemetry stall — fault signaled to acquisition");
         }
