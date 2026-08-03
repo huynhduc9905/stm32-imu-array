@@ -15,10 +15,12 @@
           fenix.packages.${system}.latest.toolchain
           fenix.packages.${system}.targets.thumbv7em-none-eabihf.latest.rust-std
         ];
+        pythonEnv = pkgs.python3.withPackages (ps: [ ps.numpy ps.pytest ]);
       in {
         devShells.default = pkgs.mkShell {
           buildInputs = [
             targetToolchain
+            pythonEnv
             pkgs.probe-rs-tools
             pkgs.stlink
             pkgs.openocd
