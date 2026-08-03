@@ -326,3 +326,62 @@ def test_read_serial_bounded_reads_available_bytes_and_closes(monkeypatch):
 
     assert recorder._read_serial_bounded("/dev/ttyUSB0", 0.05) == b"raw-uart"
     assert calls == [("close", 17)]
+
+
+def _encoded(seq: int, ts: int) -> bytes:
+    """One valid 70-byte V2 sample frame."""
+    return encode_frame({
+        "frame_type": FrameType.SAMPLE,
+        "sequence": seq,
+        "event_timestamp_us": ts,
+        "stream_state": 3,
+        "sync_state": 1,
+        "calibration_state": 0,
+        "fault_code": 0,
+        "sweep_cycles": 26213,
+        "event_to_queue_cycles": 26613,
+        "deadline_overruns": 0,
+        "spi_errors": 0,
+        "queue_overflows": 0,
+        "uart_errors": 0,
+        "accel_mps2": [0.0, -9.77, 0.0],
+        "gyro_rps": [0.0, 0.0, 0.0],
+    })
+
+
+def test_initial_partial_frame_is_not_a_resynchronization():
+    """Attaching to a live stream lands mid-frame; that is not a transport error.
+
+    Observed on hardware: a 180 s capture of 144006 frames was 144006*70+35
+    bytes because recording started 35 bytes into a frame. Counting that single
+    byte-alignment as a resynchronization made an otherwise perfect capture
+    fail.
+    """
+    stream = b"\x11" * 35 + b"".join(_encoded(i, i * 1250) for i in range(4))
+    frames, report = analyze_raw_stream(stream)
+    assert len(frames) == 4
+    assert report["resynchronizations"] == 0, (
+        "leading partial frame must not count as a resync"
+    )
+    assert report["crc_errors"] == 0
+
+
+def test_midstream_corruption_still_counts_as_resynchronization():
+    """Garbage after a valid frame is a genuine transport fault and must count."""
+    stream = (
+        _encoded(0, 0)
+        + b"\x00" * 20  # corruption in the middle of the stream
+        + _encoded(1, 1250)
+        + _encoded(2, 2500)
+    )
+    _frames, report = analyze_raw_stream(stream)
+    assert report["resynchronizations"] >= 1
+    assert report["passed"] is False
+
+
+def test_clean_aligned_stream_has_no_resynchronizations():
+    stream = b"".join(_encoded(i, i * 1250) for i in range(6))
+    frames, report = analyze_raw_stream(stream)
+    assert len(frames) == 6
+    assert report["resynchronizations"] == 0
+    assert report["crc_errors"] == 0

@@ -155,12 +155,18 @@ def analyze_raw_stream(data: bytes) -> tuple[list[dict], dict]:
     resynchronizations = 0
     crc_errors = 0
     offset = 0
+    # Recording usually starts part-way through a frame because the target is
+    # already streaming. Aligning to the first sync word is normal acquisition,
+    # not a transport fault, so it is not counted. Every later realignment is a
+    # genuine resynchronization.
+    aligned = False
 
     while offset + FRAME_LEN <= len(data):
         # Check for sync word at current position
         if data[offset:offset + 2] != SYNC_WORD:
             # Resynchronize: scan forward for sync word
-            resynchronizations += 1
+            if aligned:
+                resynchronizations += 1
             offset += 1
             while offset + FRAME_LEN <= len(data):
                 if data[offset:offset + 2] == SYNC_WORD:
@@ -173,7 +179,8 @@ def analyze_raw_stream(data: bytes) -> tuple[list[dict], dict]:
         # Version check
         if packet[2] != VERSION:
             offset += 1
-            resynchronizations += 1
+            if aligned:
+                resynchronizations += 1
             continue
 
         # CRC check
@@ -182,12 +189,15 @@ def analyze_raw_stream(data: bytes) -> tuple[list[dict], dict]:
         if expected_crc != actual_crc:
             crc_errors += 1
             offset += 1
-            resynchronizations += 1
+            if aligned:
+                resynchronizations += 1
             continue
 
         frame = decode_frame(packet)
         if frame is not None:
             frames.append(frame)
+        # From the first fully validated frame onward the stream is aligned.
+        aligned = True
         offset += FRAME_LEN
 
     # Get base analysis then overlay raw-stream metrics

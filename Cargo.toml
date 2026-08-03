@@ -22,7 +22,19 @@ embassy-stm32 = { version = "0.1.0", features = ["defmt", "stm32f405rg", "time-d
 embassy-executor = { version = "0.5.0", features = ["arch-cortex-m", "executor-thread", "defmt", "integrated-timers"] }
 embassy-time = { version = "0.3.0", features = ["defmt", "defmt-timestamp-uptime"] }
 defmt = "0.3.5"
-defmt-rtt = "0.4.0"
+# `disable-blocking-mode` is REQUIRED for standalone operation.
+#
+# probe-rs puts the RTT channel into BLOCK_IF_FULL so it does not lose trace
+# data. As defmt-rtt's own documentation warns, that means the firmware "may
+# block forever if probe-rs disconnects at runtime … the RTT buffer will fill up
+# and writing will eventually halt the program execution".
+#
+# This was observed on hardware: with blocking mode the board streamed 37k
+# frames while a debugger was attached but emitted nothing at all once detached,
+# because boot logging filled the buffer and halted the application. With this
+# feature the buffer trims instead of blocking, so the board runs standalone and
+# still provides defmt traces whenever a probe happens to be attached.
+defmt-rtt = { version = "0.4.0", features = ["disable-blocking-mode"] }
 panic-probe = { version = "0.3.1", features = ["print-defmt"] }
 micromath = "2.1.0"
 
