@@ -68,6 +68,8 @@ use embassy_sync::channel::Channel;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
 #[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
 use embassy_usb::{Builder, Config as UsbConfig, UsbDevice};
+#[cfg(all(target_arch = "arm", not(feature = "uart-telemetry")))]
+use static_cell::StaticCell;
 
 #[cfg(target_arch = "arm")]
 use crate::fusion::ArrayFusionEngine;
@@ -195,12 +197,6 @@ async fn main(spawner: Spawner) {
     // USB must be available BEFORE IMU init so that any early failure can emit
     // a V2 Fault frame to the host before entering the fail-closed halt loop.
     //
-    // Static mut byte arrays are used instead of StaticCell because a watchdog
-    // reset preserves RAM, and StaticCell::init() panics if called a second
-    // time (it tracks initialization with an AtomicBool that survives the
-    // reset). Plain [u8] buffers are always valid to re-hand to the USB stack.
-    // CdcState is wrapped in MaybeUninit and written fresh each boot.
-    //
     // Force a USB disconnect/reconnect by briefly driving PA12 (DP) low.
     // probe-rs `--reset` only resets the CPU core; the USB peripheral hardware
     // keeps its D+ pull-up active, so the host never sees a disconnect.
@@ -234,61 +230,55 @@ async fn main(spawner: Spawner) {
         }
         embassy_time::Timer::after(embassy_time::Duration::from_millis(50)).await;
     }
+    // StaticCell is safe after any reset (including watchdog) because
+    // cortex-m-rt zeros .bss in the Reset handler before calling main(),
+    // which resets StaticCell's AtomicBool init-flag to false.
     #[cfg(not(feature = "uart-telemetry"))]
-    static mut USB_EP_OUT_BUF: [u8; 256] = [0u8; 256];
+    static EP_OUT_BUF: StaticCell<[u8; 256]> = StaticCell::new();
     #[cfg(not(feature = "uart-telemetry"))]
-    static mut USB_DEVICE_DESC: [u8; 256] = [0u8; 256];
+    static DEVICE_DESC: StaticCell<[u8; 256]> = StaticCell::new();
     #[cfg(not(feature = "uart-telemetry"))]
-    static mut USB_CONFIG_DESC: [u8; 256] = [0u8; 256];
+    static CONFIG_DESC: StaticCell<[u8; 256]> = StaticCell::new();
     #[cfg(not(feature = "uart-telemetry"))]
-    static mut USB_BOS_DESC: [u8; 256] = [0u8; 256];
+    static BOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
     #[cfg(not(feature = "uart-telemetry"))]
-    static mut USB_MSOS_DESC: [u8; 256] = [0u8; 256];
+    static MSOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
     #[cfg(not(feature = "uart-telemetry"))]
-    static mut USB_CONTROL_BUF: [u8; 64] = [0u8; 64];
+    static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
     #[cfg(not(feature = "uart-telemetry"))]
-    static mut USB_CDC_STATE: core::mem::MaybeUninit<CdcState> = core::mem::MaybeUninit::uninit();
+    static CDC_STATE: StaticCell<CdcState> = StaticCell::new();
 
     #[cfg(not(feature = "uart-telemetry"))]
     let (mut class, usb_device) = {
         let mut otg_config = OtgConfig::default();
         otg_config.vbus_detection = false;
+        let driver = OtgDriver::new_fs(
+            p.USB_OTG_FS,
+            Irqs,
+            p.PA12,
+            p.PA11,
+            EP_OUT_BUF.init([0u8; 256]),
+            otg_config,
+        );
+        let mut usb_config = UsbConfig::new(0x0483, 0x5740);
+        usb_config.manufacturer = Some("Tastevn");
+        usb_config.product = Some("9-IMU Array Telemetry");
+        usb_config.serial_number = Some(embassy_stm32::uid::uid_hex());
+        usb_config.max_packet_size_0 = 64;
+        usb_config.max_power = 100;
 
-        // SAFETY: single-core; called once per boot before any tasks are spawned.
-        // All mutable references are handed to the embassy-usb stack which holds
-        // them for the program lifetime. No other code accesses these statics.
-        #[allow(static_mut_refs)]
-        unsafe {
-            let driver = OtgDriver::new_fs(
-                p.USB_OTG_FS,
-                Irqs,
-                p.PA12,
-                p.PA11,
-                &mut USB_EP_OUT_BUF,
-                otg_config,
-            );
-            let mut usb_config = UsbConfig::new(0x0483, 0x5740);
-            usb_config.manufacturer = Some("Tastevn");
-            usb_config.product = Some("9-IMU Array Telemetry");
-            usb_config.serial_number = Some(embassy_stm32::uid::uid_hex());
-            usb_config.max_packet_size_0 = 64;
-            usb_config.max_power = 100;
-
-            let mut builder = Builder::new(
-                driver,
-                usb_config,
-                &mut USB_DEVICE_DESC,
-                &mut USB_CONFIG_DESC,
-                &mut USB_BOS_DESC,
-                &mut USB_MSOS_DESC,
-                &mut USB_CONTROL_BUF,
-            );
-            // Write a fresh CdcState into the MaybeUninit slot each boot.
-            USB_CDC_STATE.write(CdcState::new());
-            let class = CdcAcmClass::new(&mut builder, USB_CDC_STATE.assume_init_mut(), 64);
-            let usb_device = builder.build();
-            (class, usb_device)
-        }
+        let mut builder = Builder::new(
+            driver,
+            usb_config,
+            DEVICE_DESC.init([0u8; 256]),
+            CONFIG_DESC.init([0u8; 256]),
+            BOS_DESC.init([0u8; 256]),
+            MSOS_DESC.init([0u8; 256]),
+            CONTROL_BUF.init([0u8; 64]),
+        );
+        let class = CdcAcmClass::new(&mut builder, CDC_STATE.init(CdcState::new()), 64);
+        let usb_device = builder.build();
+        (class, usb_device)
     };
 
     #[cfg(not(feature = "uart-telemetry"))]
@@ -826,53 +816,51 @@ async fn cdc_write_best_effort(class: &mut CdcAcmClass<'static, UsbDriver>, buf:
 #[embassy_executor::task]
 async fn usb_telemetry_task(mut class: CdcAcmClass<'static, UsbDriver>) {
     use embassy_time::{with_timeout, Duration};
-    use stm32f4_imu_array::telemetry_link::{
-        frame_chunks, FrameAction, UsbLinkPolicy, WriteOutcome,
-    };
+    use stm32f4_imu_array::telemetry_link::frame_chunks;
 
     let receiver = TELEMETRY_CHANNEL.receiver();
     let mut tx_buf = [0u8; FRAME_LEN];
-    let mut policy = UsbLinkPolicy::new();
 
     loop {
-        // Wait for the host to open the port (assert DTR via SET_CONTROL_LINE_STATE).
-        // This is more reliable than polling class.dtr() which requires the
-        // usb_device_task to have already processed the control request.
+        // Wait for the host to open the port and configure the USB device.
+        // wait_connection() unblocks when the bulk endpoint is enabled
+        // (i.e., the host sent SET_CONFIGURATION and the port is open).
         class.wait_connection().await;
-        // Host connected — transition policy to Streaming.
-        let _ = policy.next_action(true);
 
+        // Stream frames until the endpoint becomes disabled (port closed,
+        // USB suspend, or write stall). On any write failure: go back to
+        // wait_connection() so we resume cleanly on reconnect.
         loop {
             let frame = receiver.receive().await;
             serialize_v2(&frame, &mut tx_buf);
 
-            // Re-check DTR every frame (handles mid-stream disconnect).
-            if let FrameAction::Discard = policy.next_action(class.dtr()) {
-                break; // Host disconnected — go back to wait_connection()
-            }
-
-            let mut outcome = WriteOutcome::Ok;
+            let mut stalled = false;
             for chunk in frame_chunks(&tx_buf) {
                 match with_timeout(Duration::from_millis(50), class.write_packet(chunk)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => {
-                        outcome = WriteOutcome::Disconnected;
+                        // Endpoint disabled (port closed / USB reset)
                         break;
                     }
                     Err(_) => {
-                        outcome = WriteOutcome::Timeout;
+                        // write_packet timed out while endpoint still enabled →
+                        // host has the port open but stopped draining (stall)
+                        stalled = true;
                         break;
                     }
                 }
             }
 
-            if policy.on_write(outcome).is_some() {
-                UART_FAULT_FLAG.signal(); // acquisition maps to TELEMETRY_FAULT (= Usb)
+            if stalled {
+                UART_FAULT_FLAG.signal(); // maps to TELEMETRY_FAULT (FaultCode::Usb)
                 defmt::error!("USB telemetry stall — fault signaled to acquisition");
-                break; // Exit the inner stream loop; outer loop will wait_connection() again
             }
-        } // end inner streaming loop
-    } // end outer connection loop
+
+            if stalled || !class.dtr() {
+                break; // exit inner loop → wait_connection() again
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "arm"))]
