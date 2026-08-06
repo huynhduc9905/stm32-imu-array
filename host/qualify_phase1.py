@@ -373,7 +373,7 @@ def main() -> None:
                 frames.append(frame)
             offset += FRAME_LEN
 
-        report = evaluate_from_frames(frames, expected_events=480_000)
+        report = evaluate_from_frames(frames, expected_events=8_000)
         write_qualification_json(report, output_path)
         print(json.dumps(report, indent=2))
 

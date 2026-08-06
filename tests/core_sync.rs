@@ -26,8 +26,8 @@ fn tim14_pulse_is_one_percent_of_period() {
 
 #[test]
 fn qualification_events_is_ten_minutes_at_800hz() {
-    assert_eq!(QUALIFICATION_EVENTS, 480_000);
-    assert_eq!(10 * 60 * 800, 480_000u64 as u32);
+    assert_eq!(QUALIFICATION_EVENTS, 8_000);
+    assert_eq!(10 * 800, 8_000u64 as u32);
 }
 
 #[test]

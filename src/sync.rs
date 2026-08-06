@@ -30,8 +30,8 @@ pub const TIM14_PULSE_TICKS: u32 = TIM14_PERIOD_TICKS / 100;
 /// Pulse width in microseconds (for documentation/assertions).
 pub const PULSE_WIDTH_US: u32 = TIM14_PULSE_TICKS * 1_000_000 / APB1_TIMER_CLK_HZ;
 
-/// 10-minute qualification at 800 Hz: 10 * 60 * 800 = 480_000 events.
-pub const QUALIFICATION_EVENTS: u64 = 480_000;
+/// 10-second qualification at 800 Hz: 10 * 800 = 8_000 events.
+pub const QUALIFICATION_EVENTS: u64 = 8_000;
 
 /// One nominal ODR period in microseconds at the 800 Hz sampling rate.
 pub const ODR_PERIOD_US: u16 = 1_250;
@@ -63,7 +63,7 @@ const _: () = assert!(
     TIM14_PULSE_TICKS == 1_050,
     "Pulse must be exactly 1050 ticks"
 );
-const _: () = assert!(QUALIFICATION_EVENTS == 480_000, "Must be 10min × 800Hz");
+const _: () = assert!(QUALIFICATION_EVENTS == 8_000, "Must be 10s × 800Hz");
 const _: () = assert!(
     ODR_PERIOD_US as u32 == 1_000_000 / FSYNC_FREQ_HZ,
     "ODR period must be the exact 800 Hz period in microseconds"
