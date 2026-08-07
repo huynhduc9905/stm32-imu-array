@@ -283,7 +283,13 @@ def frames_to_csv(frames: list[dict], output_path: Path) -> None:
 
 
 def configure_serial(port: str) -> None:
-    """Configure the serial port using stty. No shell interpolation."""
+    """Configure the serial port using stty (UART only — skipped for CDC ACM ports).
+
+    Baud rate is irrelevant for USB CDC ACM. Calling stty on a CDC port also
+    opens it O_RDONLY which can interfere with DTR state; skip it.
+    """
+    if "ttyACM" in port:
+        return  # CDC ACM — no baud rate configuration needed
     subprocess.run(
         ["stty", "-F", port, "921600", "raw", "-echo", "cs8", "-cstopb", "-parenb"],
         check=True,
@@ -367,7 +373,10 @@ def _read_serial_bounded(port: str, duration_seconds: float) -> bytes:
             readable, _, _ = select.select([fd], [], [], remaining)
             if not readable:
                 break
-            chunk = os.read(fd, 4096)
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue  # EAGAIN on non-blocking fd — no data yet, retry
             if chunk:
                 chunks.append(chunk)
     finally:
