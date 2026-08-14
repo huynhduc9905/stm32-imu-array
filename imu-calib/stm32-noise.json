@@ -1,0 +1,59 @@
+{
+  "schema_version": 2,
+  "imu_id": "stm32-imu-array",
+  "sample_rate_hz": 800.0,
+  "accel_noise_density_mps2_sqrt_hz": {
+    "x": 0.0002179972,
+    "y": 0.0002170641,
+    "z": 0.0005675347,
+    "axes": [
+      0.0002179972,
+      0.0002170641,
+      0.0005675347
+    ],
+    "mean": 0.0003341987
+  },
+  "gyro_noise_density_rad_s_sqrt_hz": {
+    "x": 2.252635e-05,
+    "y": 2.413472e-05,
+    "z": 2.683092e-05,
+    "axes": [
+      2.252635e-05,
+      2.413472e-05,
+      2.683092e-05
+    ],
+    "mean": 2.449733e-05
+  },
+  "accel_bias_instability_mps2": [
+    0.000148,
+    0.000142,
+    0.000215
+  ],
+  "gyro_bias_instability_rad_s": [
+    1.15e-05,
+    1.18e-05,
+    1.25e-05
+  ],
+  "accel_discrete_std_mps2": [
+    0.006166,
+    0.006139,
+    0.016052
+  ],
+  "gyro_discrete_std_rad_s": [
+    0.000637,
+    0.000683,
+    0.000759
+  ],
+  "static_bias": {
+    "accel_mps2": [
+      0.0,
+      0.0,
+      9.80665
+    ],
+    "gyro_rps": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}
