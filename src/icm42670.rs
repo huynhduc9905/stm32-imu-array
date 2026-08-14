@@ -22,6 +22,9 @@ pub const REG_GYRO_CONFIG0: u8 = 0x20;
 pub const REG_ACCEL_CONFIG0: u8 = 0x21;
 pub const REG_WHO_AM_I: u8 = 0x75;
 
+/// SIGNAL_PATH_RESET soft reset command bit (bit 4: SOFT_RESET_DEVICE_CONFIG per DS-000451).
+pub const SIGNAL_PATH_RESET_SOFT_RESET: u8 = 0x10;
+
 // MREG transport registers (direct SPI access)
 pub const REG_BLK_SEL_W: u8 = 0x79;
 pub const REG_MADDR_W: u8 = 0x7A;
@@ -154,7 +157,7 @@ pub fn configure_imu(spi: &mut dyn SpiTransport, dev: u8) -> Result<ImuConfigRep
     validate_device(dev)?;
 
     // Step 1: Soft reset
-    spi.write_reg(dev, REG_SIGNAL_PATH_RESET, 0x01)?;
+    spi.write_reg(dev, REG_SIGNAL_PATH_RESET, SIGNAL_PATH_RESET_SOFT_RESET)?;
 
     // Step 2: Wait for reset to complete
     spi.delay_us(RESET_DELAY_US);

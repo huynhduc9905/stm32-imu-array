@@ -167,6 +167,21 @@ async fn main(spawner: Spawner) {
     uart_config.baudrate = 921_600;
     let mut usart_tx = UartTx::new(p.USART1, p.PA9, p.DMA2_CH7, uart_config).unwrap();
 
+    if iwdg_reset_detected {
+        error!("Boot after IWDG reset detected — emitting Watchdog fault frame and rebooting");
+        let fault_frame = build_early_fault_frame(FaultCode::Watchdog);
+        let mut tx_buf = [0u8; FRAME_LEN];
+        serialize_v2(&fault_frame, &mut tx_buf);
+        let _ = usart_tx.write(&tx_buf).await;
+        embassy_time::Timer::after(Duration::from_millis(50)).await;
+        #[cfg(target_arch = "arm")]
+        cortex_m::peripheral::SCB::sys_reset();
+        #[cfg(not(target_arch = "arm"))]
+        loop {
+            embassy_time::Timer::after(Duration::from_secs(1)).await;
+        }
+    }
+
     // Power enable IMU Array and wait for internal regulators to stabilize
     let _en_imu = Output::new(p.PC4, Level::High, Speed::High);
     embassy_time::Timer::after(Duration::from_millis(50)).await;
@@ -206,8 +221,11 @@ async fn main(spawner: Spawner) {
                 let mut tx_buf = [0u8; FRAME_LEN];
                 serialize_v2(&fault_frame, &mut tx_buf);
                 let _ = usart_tx.write(&tx_buf).await;
+                embassy_time::Timer::after(Duration::from_millis(50)).await;
+                #[cfg(target_arch = "arm")]
+                cortex_m::peripheral::SCB::sys_reset();
+                #[cfg(not(target_arch = "arm"))]
                 loop {
-                    // Fault state: halt here. Watchdog not fed → MCU resets.
                     embassy_time::Timer::after(Duration::from_secs(1)).await;
                 }
             }
@@ -227,6 +245,10 @@ async fn main(spawner: Spawner) {
             let mut tx_buf = [0u8; FRAME_LEN];
             serialize_v2(&fault_frame, &mut tx_buf);
             let _ = usart_tx.write(&tx_buf).await;
+            embassy_time::Timer::after(Duration::from_millis(50)).await;
+            #[cfg(target_arch = "arm")]
+            cortex_m::peripheral::SCB::sys_reset();
+            #[cfg(not(target_arch = "arm"))]
             loop {
                 embassy_time::Timer::after(Duration::from_secs(1)).await;
             }
@@ -325,6 +347,10 @@ async fn main(spawner: Spawner) {
         let mut tx_buf = [0u8; FRAME_LEN];
         serialize_v2(&fault_frame, &mut tx_buf);
         let _ = usart_tx.write(&tx_buf).await;
+        embassy_time::Timer::after(Duration::from_millis(50)).await;
+        #[cfg(target_arch = "arm")]
+        cortex_m::peripheral::SCB::sys_reset();
+        #[cfg(not(target_arch = "arm"))]
         loop {
             embassy_time::Timer::after(Duration::from_secs(1)).await;
         }
@@ -343,7 +369,7 @@ async fn main(spawner: Spawner) {
         .expect("telemetry_task spawn failed");
 
     // Run the acquisition (producer) task inline in main
-    acquisition_task(spi, sync_state, iwdg_reset_detected, iwdg).await;
+    acquisition_task(spi, sync_state, iwdg).await;
 }
 
 // ─── Acquisition Task (Producer) ────────────────────────────────────────────────
@@ -357,7 +383,6 @@ async fn main(spawner: Spawner) {
 async fn acquisition_task(
     mut spi: SoftSpiArray<'static>,
     sync_state: SyncState,
-    iwdg_reset_at_boot: bool,
     mut iwdg: Iwdg,
 ) {
     let fusion_engine = ArrayFusionEngine::new();
@@ -375,31 +400,6 @@ async fn acquisition_task(
     let mut ticker = Ticker::every(Duration::from_hz(800));
     let mut watchdog_started = false;
     let mut period_monitor = PeriodMonitor::new(ODR_PERIOD_US as u64);
-
-    // If a watchdog reset was detected at boot, emit a Fault frame immediately
-    if iwdg_reset_at_boot {
-        health.on_fault(FaultCode::Watchdog);
-        let snap = health.snapshot();
-        let fault_frame = TelemetryFrame {
-            frame_type: FrameType::Fault,
-            sequence: seq,
-            event_timestamp_us: embassy_time::Instant::now().as_micros(),
-            stream_state: snap.state,
-            sync_state,
-            calibration_state: CalibrationState::UncalibratedTimingRelease,
-            fault: FaultCode::Watchdog,
-            timing: TimingMetrics::default(),
-            counters: snap.counters,
-            accel_mps2: [0.0; 3],
-            gyro_rps: [0.0; 3],
-        };
-        // Best-effort enqueue of watchdog fault frame
-        let _ = sender.try_send(fault_frame);
-        // Watchdog fault is permanent — loop without feeding IWDG
-        loop {
-            ticker.next().await;
-        }
-    }
 
     info!("Starting 800Hz acquisition task at 168 MHz CPU...");
 
@@ -472,7 +472,25 @@ async fn acquisition_task(
         #[allow(clippy::needless_range_loop)]
         for i in 0..9u8 {
             match read_imu_raw(&mut spi, i) {
-                Ok(sample) => samples[i as usize] = sample,
+                Ok(sample) => {
+                    let is_disconnected = (sample.accel_raw[0] == -1
+                        && sample.accel_raw[1] == -1
+                        && sample.accel_raw[2] == -1
+                        && sample.gyro_raw[0] == -1
+                        && sample.gyro_raw[1] == -1
+                        && sample.gyro_raw[2] == -1)
+                        || (sample.accel_raw[0] == 0
+                            && sample.accel_raw[1] == 0
+                            && sample.accel_raw[2] == 0
+                            && sample.gyro_raw[0] == 0
+                            && sample.gyro_raw[1] == 0
+                            && sample.gyro_raw[2] == 0);
+                    if is_disconnected {
+                        imu_fault = true;
+                        break;
+                    }
+                    samples[i as usize] = sample;
+                }
                 Err(_) => {
                     imu_fault = true;
                     break;

@@ -14,8 +14,8 @@ impl ArrayFusionEngine {
     pub fn new() -> Self {
         // Accel scale for 16g range: (16.0 * 9.80665) / 32768.0
         let accel_lsb = 0.0047884f32;
-        // Gyro scale for 2000 dps range in rad/s: (2000.0 * PI / 180.0) / 32768.0
-        let gyro_lsb = 0.00106526f32;
+        // Gyro scale for 2000 dps range in rad/s: nominal 16.4 LSB/dps per TDK DS-000451 Table 2.1
+        let gyro_lsb = (core::f32::consts::PI / 180.0f32) / 16.4f32;
         let inv_n = 1.0f32 / 9.0f32;
 
         Self {

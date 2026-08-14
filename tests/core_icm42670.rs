@@ -91,7 +91,10 @@ fn configure_imu_issues_soft_reset_first() {
     let mut spi = MockSpi::new();
     configure_imu(&mut spi, 0).unwrap();
     // First write should be the soft reset
-    assert_eq!(spi.writes[0], (0, REG_SIGNAL_PATH_RESET, 0x01));
+    assert_eq!(
+        spi.writes[0],
+        (0, REG_SIGNAL_PATH_RESET, SIGNAL_PATH_RESET_SOFT_RESET)
+    );
     // Should have a reset delay
     assert!(spi.delays.contains(&RESET_DELAY_US));
 }

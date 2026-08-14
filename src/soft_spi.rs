@@ -114,6 +114,11 @@ impl<'a> SoftSpiArray<'a> {
                     gpioa_bsrr.write_volatile(1 << (4 + 16));
                 }
                 gpioa_bsrr.write_volatile(1 << 6);
+                #[cfg(target_arch = "arm")]
+                {
+                    cortex_m::asm::nop();
+                    cortex_m::asm::nop();
+                }
                 rx <<= 1;
                 if (gpioa_idr.read_volatile() & (1 << 5)) != 0 {
                     rx |= 1;
