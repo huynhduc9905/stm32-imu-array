@@ -178,9 +178,8 @@ def analyze_raw_stream(data: bytes) -> tuple[list[dict], dict]:
 
         # Version check
         if packet[2] != VERSION:
+            aligned = False
             offset += 1
-            if aligned:
-                resynchronizations += 1
             continue
 
         # CRC check
@@ -188,17 +187,19 @@ def analyze_raw_stream(data: bytes) -> tuple[list[dict], dict]:
         actual_crc = int.from_bytes(packet[68:70], "little")
         if expected_crc != actual_crc:
             crc_errors += 1
+            aligned = False
             offset += 1
-            if aligned:
-                resynchronizations += 1
             continue
 
         frame = decode_frame(packet)
         if frame is not None:
             frames.append(frame)
-        # From the first fully validated frame onward the stream is aligned.
-        aligned = True
-        offset += FRAME_LEN
+            # From the first fully validated frame onward the stream is aligned.
+            aligned = True
+            offset += FRAME_LEN
+        else:
+            aligned = False
+            offset += 1
 
     # Get base analysis then overlay raw-stream metrics
     report = analyze_frames(frames)
@@ -258,10 +259,10 @@ def frames_to_csv(frames: list[dict], output_path: Path) -> None:
                 frame.get("sequence", 0),
                 frame.get("event_timestamp_us", 0),
                 int(frame.get("frame_type", 0)),
-                frame.get("stream_state", 0),
-                frame.get("sync_state", 0),
-                frame.get("calibration_state", 0),
-                frame.get("fault_code", 0),
+                int(frame.get("stream_state", 0)),
+                int(frame.get("sync_state", 0)),
+                int(frame.get("calibration_state", 0)),
+                int(frame.get("fault_code", 0)),
                 frame.get("sweep_cycles", 0),
                 frame.get("event_to_queue_cycles", 0),
                 frame.get("deadline_overruns", 0),
@@ -313,7 +314,11 @@ def record_capture(port: str, output_dir: Path, duration_seconds: float) -> None
 
     # Capture raw bytes (Task 8 provides real implementation)
     start_time = time.time()
-    raw_data = _read_serial_bounded(port, duration_seconds)
+    raw_data = b""
+    try:
+        raw_data = _read_serial_bounded(port, duration_seconds)
+    except KeyboardInterrupt:
+        pass
     end_time = time.time()
 
     # Write raw capture
@@ -379,6 +384,8 @@ def _read_serial_bounded(port: str, duration_seconds: float) -> bytes:
                 continue  # EAGAIN on non-blocking fd — no data yet, retry
             if chunk:
                 chunks.append(chunk)
+    except KeyboardInterrupt:
+        pass
     finally:
         os.close(fd)
     return b"".join(chunks)

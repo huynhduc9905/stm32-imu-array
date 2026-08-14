@@ -31,6 +31,24 @@ class FrameType(IntEnum):
     FAULT = 2
 
 
+class StreamState(IntEnum):
+    BOOT = 0
+    SENSOR_INIT = 1
+    SYNC_QUALIFICATION = 2
+    STREAMING = 3
+    FAULT = 4
+
+
+class SyncState(IntEnum):
+    UNPROVEN = 0
+    QUALIFIED = 1
+    FAILED = 2
+
+
+class CalibrationState(IntEnum):
+    UNCALIBRATED_TIMING_RELEASE = 0
+
+
 class FaultCode(IntEnum):
     NONE = 0
     INIT = 1
@@ -67,16 +85,28 @@ FRAME_STRUCT = struct.Struct(_HEADER_FMT)
 assert FRAME_STRUCT.size == FRAME_LEN, f"Expected {FRAME_LEN}, got {FRAME_STRUCT.size}"
 
 
+def _generate_crc16_table() -> tuple[int, ...]:
+    """Generate 256-entry lookup table for CRC-16/CCITT-FALSE (poly 0x1021)."""
+    table = []
+    for byte in range(256):
+        curr = byte << 8
+        for _ in range(8):
+            if curr & 0x8000:
+                curr = ((curr << 1) ^ 0x1021) & 0xFFFF
+            else:
+                curr = (curr << 1) & 0xFFFF
+        table.append(curr)
+    return tuple(table)
+
+
+_CRC16_TABLE: tuple[int, ...] = _generate_crc16_table()
+
+
 def crc16_ccitt(data: bytes) -> int:
-    """CRC-16/CCITT-FALSE: init=0xFFFF, poly=0x1021, no final XOR."""
+    """CRC-16/CCITT-FALSE: init=0xFFFF, poly=0x1021, no final XOR (table-driven)."""
     crc = 0xFFFF
     for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            if crc & 0x8000:
-                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
-            else:
-                crc = (crc << 1) & 0xFFFF
+        crc = ((crc << 8) & 0xFFFF) ^ _CRC16_TABLE[(crc >> 8) ^ byte]
     return crc
 
 
@@ -95,10 +125,10 @@ def encode_frame(frame: dict) -> bytes:
         int(frame["frame_type"]),
         frame["sequence"],
         frame["event_timestamp_us"],
-        frame["stream_state"],
-        frame["sync_state"],
-        frame["calibration_state"],
-        frame["fault_code"],
+        int(frame["stream_state"]),
+        int(frame["sync_state"]),
+        int(frame["calibration_state"]),
+        int(frame["fault_code"]),
         frame["sweep_cycles"],
         frame["event_to_queue_cycles"],
         frame["deadline_overruns"],
@@ -136,14 +166,24 @@ def decode_frame(packet: bytes) -> dict | None:
     #         sweep_cycles, event_to_queue_cycles,
     #         deadline_overruns, spi_errors, queue_overflows, uart_errors,
     #         ax, ay, az, gx, gy, gz, crc
+
+    try:
+        frame_type = FrameType(values[2])
+        stream_state = StreamState(values[5])
+        sync_state = SyncState(values[6])
+        calibration_state = CalibrationState(values[7])
+        fault_code = FaultCode(values[8])
+    except ValueError:
+        return None
+
     return {
-        "frame_type": FrameType(values[2]),
+        "frame_type": frame_type,
         "sequence": values[3],
         "event_timestamp_us": values[4],
-        "stream_state": values[5],
-        "sync_state": values[6],
-        "calibration_state": values[7],
-        "fault_code": values[8],
+        "stream_state": stream_state,
+        "sync_state": sync_state,
+        "calibration_state": calibration_state,
+        "fault_code": fault_code,
         "sweep_cycles": values[9],
         "event_to_queue_cycles": values[10],
         "deadline_overruns": values[11],

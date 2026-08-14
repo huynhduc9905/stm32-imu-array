@@ -385,3 +385,68 @@ def test_clean_aligned_stream_has_no_resynchronizations():
     assert len(frames) == 6
     assert report["resynchronizations"] == 0
     assert report["crc_errors"] == 0
+
+
+def test_analyze_raw_stream_crc_error_resync_count_not_double_counted():
+    """A corrupted packet with a CRC error must count as 1 CRC error and not double-count resync."""
+    p0 = _encoded(0, 0)
+    p1 = bytearray(_encoded(1, 1250))
+    p1[20] ^= 0xFF  # Corrupt a data byte so CRC fails
+    p2 = _encoded(2, 2500)
+
+    raw = p0 + bytes(p1) + p2
+    frames, report = analyze_raw_stream(raw)
+    assert len(frames) == 2
+    assert report["crc_errors"] == 1
+    assert report["resynchronizations"] == 0
+    assert report["passed"] is False
+    assert report["first_failure"] in ("sequence_gap", "crc_error")
+
+
+def test_read_serial_bounded_graceful_keyboard_interrupt(monkeypatch):
+    """Ctrl+C during bounded serial read must safely return accumulated chunks."""
+    import host.record_imu as recorder
+
+    calls = []
+    reads = 0
+
+    def mock_read(fd, size):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return b"chunk-1-"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(recorder.os, "open", lambda *_args: 42)
+    monkeypatch.setattr(recorder.os, "close", lambda fd: calls.append(("close", fd)))
+    monkeypatch.setattr(recorder.os, "read", mock_read)
+    monkeypatch.setattr(recorder.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(recorder.select, "select", lambda *_args: ([42], [], []))
+
+    data = recorder._read_serial_bounded("/dev/ttyUSB0", 1.0)
+    assert data == b"chunk-1-"
+    assert calls == [("close", 42)]
+
+
+def test_record_capture_keyboard_interrupt_flushes_partial_capture(tmp_path, monkeypatch, qualified_sample):
+    """When capture is interrupted by KeyboardInterrupt, partial capture artifacts are flushed."""
+    import host.record_imu as recorder
+
+    frame_bytes = encode_frame(qualified_sample)
+
+    monkeypatch.setattr(recorder, "configure_serial", lambda port: None)
+    monkeypatch.setattr(recorder, "_read_serial_bounded", lambda port, dur: frame_bytes)
+
+    out_dir = tmp_path / "capture_test"
+    recorder.record_capture("/dev/ttyUSB0", out_dir, 1.0)
+
+    assert (out_dir / "capture.bin").exists()
+    assert (out_dir / "capture.bin").read_bytes() == frame_bytes
+    assert (out_dir / "frames.csv").exists()
+    assert (out_dir / "metadata.json").exists()
+    assert (out_dir / "report.json").exists()
+
+    report_data = json.loads((out_dir / "report.json").read_text())
+    assert report_data["total_frames"] == 1
+    assert report_data["passed"] is True
+
